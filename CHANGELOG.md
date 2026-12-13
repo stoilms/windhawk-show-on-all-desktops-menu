@@ -2,6 +2,12 @@
 
 All notable changes to this mod are documented here, in reverse chronological order.
 
+## Unreleased / Release Candidates (targeting `v0.3`)
+
+### `v0.3-rc1` — 2026-12-14
+- Added `@twitter`, `@homepage`, and `@license Apache-2.0` to the mod metadata header to match `windhawk-multi-monitor-osd`.
+- Updated the `README.md` roadmap to add screenshots (GitHub README and built-in mod description) and remove Windows 10 verification.
+
 ## Released
 
 ### `v0.2` — 2026-12-14 ([PR #1](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/1))
