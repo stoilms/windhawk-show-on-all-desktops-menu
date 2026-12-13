@@ -5,7 +5,7 @@ A [Windhawk](https://windhawk.net/) mod that adds the two Task View virtual desk
 - **Show this window on all desktops**
 - **Show windows from this app on all desktops**
 
-## Features (v0.3)
+## Features (v0.4-rc1)
 
 - **Native Task View behavior:** Items are ticked when active, and clicking a ticked item turns it off again. When the whole app is shown on all desktops, the per-window item is ticked and greyed out because it has no separate effect in that state.
 - **Persistent shell worker:** Runs all shell COM calls on a lazily started background MTA worker thread so app UI threads are never blocked, caches the Explorer COM interfaces, and automatically reconnects if `explorer.exe` restarts.
@@ -38,8 +38,8 @@ See [Changelog](./CHANGELOG.md) for full version history.
 
 - **OS:** Windows 11 (best-effort support for Windows 10, currently untested)
 - **Architecture:** `x86-64` and `x86`
-- **Target Process:** `*` (all processes, excluding Windhawk's own UI processes by Windhawk's default safety rules)
-- **Tested environment:** Windows 11 26H2 — verified with standard Win32 windows, elevated apps (`cmd.exe` as administrator), Chromium installed apps (`Alt+Space`), Electron-based Bitwarden (`Alt+Space`), and `explorer.exe` restart while apps remain open.
+- **Target Process:** `*` (all processes, excluding Windhawk's own UI processes and non-window Windows shell hosts: `sihost.exe`, `RuntimeBroker.exe`, `StartMenuExperienceHost.exe`, `ShellExperienceHost.exe`, `SearchHost.exe`, `TextInputHost.exe`)
+- **Tested environment:** Windows 11 26H2 — verified with standard Win32 windows, elevated apps (`cmd.exe` as administrator), Chromium installed apps (`Alt+Space`), Electron-based Bitwarden (`Alt+Space`), `explorer.exe` restart while apps remain open, and Hogwarts Legacy (`Alt+Tab` / `Alt+Enter`).
 
 ## Known Limitations
 
@@ -48,6 +48,7 @@ See [Changelog](./CHANGELOG.md) for full version history.
 - **Elevated or sandboxed apps:** Some elevated or sandboxed apps may show the items greyed out if Windows restricts shell COM communication (an elevated Command Prompt has been tested to work).
 - **Windhawk UI:** Windhawk intentionally does not inject `@include *` mods into its own processes, so Windhawk's own window menu is unaffected.
 - **Pre-existing windows:** Windows that already existed when the mod was enabled get the items once activated or right-clicked, which normally happens before opening the menu.
+- **Games & anti-cheat software:** Because the mod targets all processes (`*`), if you play multiplayer games with anti-cheat (or any game that dislikes DLL injection), add the game's executable or folder (e.g. `*\steamapps\*`) to this mod's **Advanced → Custom process exclusion list** (or Windhawk's global exclusion list).
 
 ## Roadmap
 
@@ -55,13 +56,9 @@ See [Changelog](./CHANGELOG.md) for full version history.
 - **Screenshots:** Add screenshots to the GitHub `README.md` and the mod's built-in description (`WindhawkModReadme`).
 - **Review previous Windhawk gallery AI reviews:** Inspect automated/AI review feedback on recent `ramensoftware/windhawk-mods` PRs and proactively apply relevant improvements (metadata, code style, safety, readme clarity) before submitting.
 - **Check compatibility with existing Windhawk mods:** Review existing Windhawk mods that modify the window system menu, title bar, or virtual desktops, and handle potential clashes or edge cases.
-- **Process exclusions (`@exclude`):** Evaluate adding an `@exclude` list or readme guidance for games and anti-cheat software alongside `@include *`.
 - **Final pre-gallery tests:**
   - **Dialog-based app:** Test a Win32 dialog-based utility (e.g. `charmap.exe` or `dxdiag.exe`) launched after the mod is already enabled; if missed, also hook `CreateDialogIndirectParamAorW` and `DialogBoxIndirectParamAorW`.
   - **Cold start after sign-in:** Open a window menu immediately after signing in to verify initial shell query responsiveness and timeout fallback.
-
-### Future Enhancements
-- **Localized default labels** read from Windows' own shell resources instead of hardcoded English defaults (while keeping user overrides in settings).
 
 ## License
 

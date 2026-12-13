@@ -2,6 +2,13 @@
 
 All notable changes to this mod are documented here, in reverse chronological order.
 
+## Unreleased / Release Candidates (targeting `v0.4`)
+
+### `v0.4-rc1` — 2026-12-14
+- Added `@exclude` entries for non-window Windows shell hosts (`sihost.exe`, `RuntimeBroker.exe`, `StartMenuExperienceHost.exe`, `ShellExperienceHost.exe`, `SearchHost.exe`, `TextInputHost.exe`) while keeping `ApplicationFrameHost.exe` included for UWP apps.
+- Documented how to exclude games/anti-cheat software via Windhawk's **Advanced → Custom process exclusion list** in both `README.md` and the built-in mod readme.
+- Documented custom `&` access keys in the built-in mod readme and cleaned up completed/dropped roadmap items in `README.md`.
+
 ## Released
 
 ### `v0.3` — 2026-12-14 ([PR #2](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/2))

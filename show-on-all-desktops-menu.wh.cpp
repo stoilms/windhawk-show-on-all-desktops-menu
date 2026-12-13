@@ -2,13 +2,19 @@
 // @id              show-on-all-desktops-menu
 // @name            Show on All Desktops in Window Menu
 // @description     Adds "Show this window on all desktops" and "Show windows from this app on all desktops" to the window menu (right-click on the title bar or Alt+Space)
-// @version         0.3
+// @version         0.4-rc1
 // @author          stoilms
 // @github          https://github.com/stoilms
 // @twitter         https://x.com/stoilms
 // @homepage        https://stoilms.com/
 // @license         Apache-2.0
 // @include         *
+// @exclude         sihost.exe
+// @exclude         RuntimeBroker.exe
+// @exclude         StartMenuExperienceHost.exe
+// @exclude         ShellExperienceHost.exe
+// @exclude         SearchHost.exe
+// @exclude         TextInputHost.exe
 // @compilerOptions -lole32 -luuid
 // ==/WindhawkMod==
 
@@ -33,10 +39,11 @@ The mod adds the items to each window's own menu and, when one is clicked, asks 
 - Apps that draw their own title bar menu (some Electron apps, for example) don't show the window menu on right-click. Alt+Space usually still works for them.
 - Some elevated or sandboxed apps may still show the items greyed out if Windows blocks communication with the shell (an elevated Command Prompt has been tested to work).
 - Windows that already existed when the mod was turned on get the items once you activate or right-click them, which normally happens before you open the menu.
+- Because the mod targets all processes (`*`), if you play multiplayer games with anti-cheat software (or any game that dislikes DLL injection), add the game's executable or folder (for example, `*\steamapps\*`) to this mod's **Advanced → Custom process exclusion list** (or Windhawk's global exclusion list).
 
 ## Settings
 
-You can rename both menu items, for example to match your Windows display language.
+You can rename both menu items, for example to match your Windows display language. You can also put `&` before a letter to assign a custom keyboard access key (for example, `Show this &window on all desktops`).
 */
 // ==/WindhawkModReadme==
 
