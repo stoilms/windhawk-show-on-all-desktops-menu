@@ -1,7 +1,7 @@
 # Repository Rules & Versioning Policy
 
 ## Versioning Policy
-- Only release **major.minor** versions (e.g. `0.2`, `0.3`, `1.0`) to `main`, GitHub Releases, and tags. The latest released milestone is `0.2`.
+- Only release **major.minor** versions (e.g. `0.2`, `0.3`, `1.0`) to `main`, GitHub Releases, and tags. The latest released milestone is `0.3`.
 - While developing a feature on a branch / Pull Request, mark it as a **release candidate** (`v<major>.<minor>-rc<N>`, starting at `v0.X-rc1`):
   - Use the RC label in commit messages (e.g. `Feat v0.2-rc1: ...`, `Fix v0.2-rc2: ...`).
   - Use the RC label in the PR title (e.g. `Fix v0.2-rc1: Menu robustness and persistent shell worker`) and update the PR title whenever the RC increments.
