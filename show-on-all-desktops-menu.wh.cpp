@@ -2,7 +2,7 @@
 // @id              show-on-all-desktops-menu
 // @name            Show on All Desktops in Window Menu
 // @description     Adds "Show this window on all desktops" and "Show windows from this app on all desktops" to the window menu (right-click on the title bar or Alt+Space)
-// @version         0.4-rc6
+// @version         0.4-rc7
 // @author          stoilms
 // @github          https://github.com/stoilms
 // @twitter         https://x.com/stoilms
@@ -375,6 +375,14 @@ static PinState DoPinWorkOnce(ShellClient& client,
                        (unsigned)hr);
                 if (SUCCEEDED(hr)) {
                     state.appPinned = !state.appPinned;
+                    // Windows reports IsViewPinned as true while the app is
+                    // pinned; re-query it after toggling app pin so the synced
+                    // window item state reflects the real post-toggle state.
+                    BOOL viewPinned = FALSE;
+                    if (SUCCEEDED(
+                            client.pinnedApps->IsViewPinned(view, &viewPinned))) {
+                        state.windowPinned = viewPinned != FALSE;
+                    }
                 }
                 break;
         }

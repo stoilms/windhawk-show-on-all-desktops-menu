@@ -4,6 +4,9 @@ All notable changes to this mod are documented here, in reverse chronological or
 
 ## Unreleased / Release Candidates (targeting `v0.4`)
 
+### `v0.4-rc7` — 2026-12-14 ([PR #3](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/3))
+- Re-queried `IsViewPinned` after `PinAppID` / `UnpinAppID` in `DoPinWorkOnce` so unpinning an app immediately clears the "Show this window" checkmark in UWP menus like Settings instead of leaving a stale pre-unpin `windowPinned` state.
+
 ### `v0.4-rc6` — 2026-12-14 ([PR #3](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/3))
 - Updated the window's system menu item states immediately after each `ToggleWindow` / `ToggleApp` completes, and refreshed on child-window `WM_CONTEXTMENU` as well, fixing inconsistent checkmark/greyed states in Windows 11 Settings' extended XAML title bar.
 
