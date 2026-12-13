@@ -2,7 +2,7 @@
 // @id              show-on-all-desktops-menu
 // @name            Show on All Desktops in Window Menu
 // @description     Adds "Show this window on all desktops" and "Show windows from this app on all desktops" to the window menu (right-click on the title bar or Alt+Space)
-// @version         0.4-rc5
+// @version         0.4-rc6
 // @author          stoilms
 // @github          https://github.com/stoilms
 // @twitter         https://x.com/stoilms
@@ -424,6 +424,8 @@ struct PinWorkerState {
 static std::mutex g_workerControlMutex;
 static std::shared_ptr<PinWorkerState> g_worker;
 
+static void SyncSystemMenuAfterToggle(HWND root, const PinState& state);
+
 static DWORD WINAPI WorkerThreadProc(LPVOID param) {
     HMODULE module;
     {
@@ -453,6 +455,9 @@ static DWORD WINAPI WorkerThreadProc(LPVOID param) {
 
                 req->result = DoPinWork(client, req->hwnd, req->action);
                 req->completed = true;
+                if (req->action != PinAction::Query) {
+                    SyncSystemMenuAfterToggle(req->hwnd, req->result);
+                }
                 if (req->done) {
                     SetEvent(req->done);
                 }
@@ -797,6 +802,28 @@ static void ApplyPinStateToMenu(HMENU menu,
     SetItemState(menu, ID_PIN_APP, appText, state.hasAppId, state.appPinned);
 }
 
+static void SyncSystemMenuAfterToggle(HWND root, const PinState& state) {
+    if (!root || !IsWindow(root)) {
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(g_preparedMutex);
+        if (!g_preparedWindows.count(root)) {
+            return;
+        }
+    }
+
+    HMENU menu = GetSystemMenu(root, FALSE);
+    if (!MenuHasOurItem(menu, ID_PIN_WINDOW)) {
+        return;
+    }
+
+    std::wstring windowText, appText;
+    GetLabels(windowText, appText);
+    ApplyPinStateToMenu(menu, true, state, windowText, appText);
+}
+
 struct CachedPinQuery {
     HWND hwnd = nullptr;
     DWORD tick = 0;
@@ -1036,11 +1063,7 @@ static LRESULT CALLBACK CallWndProcHook(int nCode,
                     break;
 
                 case WM_CONTEXTMENU:
-                    if (cwp->hwnd == GetAncestor(cwp->hwnd, GA_ROOT)) {
-                        RefreshPreparedSystemMenu(cwp->hwnd, L"WM_CONTEXTMENU");
-                    } else {
-                        PrepareWindow(GetAncestor(cwp->hwnd, GA_ROOT));
-                    }
+                    RefreshPreparedSystemMenu(cwp->hwnd, L"WM_CONTEXTMENU");
                     break;
 
                 case WM_NCDESTROY:
@@ -1092,8 +1115,7 @@ static LRESULT CALLBACK GetMessageHook(int nCode,
             } else if (wParam == PM_REMOVE &&
                        (msg->message == WM_NCRBUTTONUP ||
                         msg->message == WM_POPUPSYSTEMMENU_ ||
-                        (msg->message == WM_CONTEXTMENU &&
-                         msg->hwnd == GetAncestor(msg->hwnd, GA_ROOT)) ||
+                        msg->message == WM_CONTEXTMENU ||
                         (msg->message == WM_SYSCOMMAND &&
                          ((msg->wParam & 0xFFF0) == SC_KEYMENU ||
                           (msg->wParam & 0xFFF0) == SC_MOUSEMENU)))) {

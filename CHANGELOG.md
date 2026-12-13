@@ -4,6 +4,9 @@ All notable changes to this mod are documented here, in reverse chronological or
 
 ## Unreleased / Release Candidates (targeting `v0.4`)
 
+### `v0.4-rc6` — 2026-12-14 ([PR #3](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/3))
+- Updated the window's system menu item states immediately after each `ToggleWindow` / `ToggleApp` completes, and refreshed on child-window `WM_CONTEXTMENU` as well, fixing inconsistent checkmark/greyed states in Windows 11 Settings' extended XAML title bar.
+
 ### `v0.4-rc5` — 2026-12-14 ([PR #3](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/3))
 - Also triggered `RefreshPreparedSystemMenu` from `GetMessageHook` (on `PM_REMOVE`) for posted menu-open messages (`WM_NCRBUTTONUP`, `WM_POPUPSYSTEMMENU`, root `WM_CONTEXTMENU`, `WM_SYSCOMMAND` `SC_KEYMENU`/`SC_MOUSEMENU`), since `WH_CALLWNDPROC` only sees sent messages and missed posted title-bar right-clicks in `ApplicationFrameHost.exe`.
 
