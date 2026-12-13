@@ -2,7 +2,7 @@
 // @id              show-on-all-desktops-menu
 // @name            Show on All Desktops in Window Menu
 // @description     Adds "Show this window on all desktops" and "Show windows from this app on all desktops" to the window menu (right-click on the title bar or Alt+Space)
-// @version         0.4-rc4
+// @version         0.4-rc5
 // @author          stoilms
 // @github          https://github.com/stoilms
 // @twitter         https://x.com/stoilms
@@ -1089,6 +1089,15 @@ static LRESULT CALLBACK GetMessageHook(int nCode,
                     OnOurCommand(msg->hwnd, msg->wParam);
                     msg->message = WM_NULL;
                 }
+            } else if (wParam == PM_REMOVE &&
+                       (msg->message == WM_NCRBUTTONUP ||
+                        msg->message == WM_POPUPSYSTEMMENU_ ||
+                        (msg->message == WM_CONTEXTMENU &&
+                         msg->hwnd == GetAncestor(msg->hwnd, GA_ROOT)) ||
+                        (msg->message == WM_SYSCOMMAND &&
+                         ((msg->wParam & 0xFFF0) == SC_KEYMENU ||
+                          (msg->wParam & 0xFFF0) == SC_MOUSEMENU)))) {
+                RefreshPreparedSystemMenu(msg->hwnd, L"GetMessage");
             } else if (IsMenuTriggerMessage(msg->message, msg->wParam)) {
                 PrepareWindow(GetAncestor(msg->hwnd, GA_ROOT));
             }
