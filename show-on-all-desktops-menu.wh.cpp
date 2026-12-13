@@ -2,7 +2,7 @@
 // @id              show-on-all-desktops-menu
 // @name            Show on All Desktops in Window Menu
 // @description     Adds "Show this window on all desktops" and "Show windows from this app on all desktops" to the window menu (right-click on the title bar or Alt+Space)
-// @version         0.4-rc1
+// @version         0.4-rc2
 // @author          stoilms
 // @github          https://github.com/stoilms
 // @twitter         https://x.com/stoilms
@@ -567,8 +567,14 @@ static bool RunPinWorker(HWND hwnd,
         return true;
     }
 
-    if (WaitForSingleObject(req->done, waitMs) != WAIT_OBJECT_0) {
-        Wh_Log(L"Query for window %p timed out", hwnd);
+    // Use CoWaitForMultipleHandles so STA UI threads (such as
+    // ApplicationFrameHost.exe for UWP apps) keep dispatching incoming COM
+    // calls from Explorer while waiting, avoiding a re-entrancy deadlock.
+    DWORD index = 0;
+    HRESULT hrWait = CoWaitForMultipleHandles(0, waitMs, 1, &req->done, &index);
+    if (hrWait != S_OK) {
+        Wh_Log(L"Query for window %p timed out (0x%08X)", hwnd,
+               (unsigned)hrWait);
         return false;
     }
 
@@ -788,6 +794,16 @@ static void OnInitMenuPopup(HWND hwnd, HMENU menu, bool isSystemMenu) {
     if (!MenuHasOurItem(menu, ID_PIN_WINDOW)) {
         return;
     }
+
+    static thread_local bool s_inQuery = false;
+    if (s_inQuery) {
+        return;
+    }
+    struct QueryGuard {
+        bool& flag;
+        QueryGuard(bool& f) : flag(f) { flag = true; }
+        ~QueryGuard() { flag = false; }
+    } queryGuard(s_inQuery);
 
     PinState state;
     bool ok = RunPinWorker(root, PinAction::Query, kQueryTimeoutMs, &state);

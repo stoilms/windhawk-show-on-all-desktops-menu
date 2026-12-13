@@ -4,7 +4,10 @@ All notable changes to this mod are documented here, in reverse chronological or
 
 ## Unreleased / Release Candidates (targeting `v0.4`)
 
-### `v0.4-rc1` — 2026-12-14
+### `v0.4-rc2` — 2026-12-14 ([PR #3](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/3))
+- Switched synchronous shell state waits in `RunPinWorker` from `WaitForSingleObject` to `CoWaitForMultipleHandles` (with a re-entrancy guard in `OnInitMenuPopup`) so STA UI threads like `ApplicationFrameHost.exe` (Settings, Calculator, and other UWP apps) can service Explorer COM callbacks without deadlocking and correctly show ticked/greyed menu states.
+
+### `v0.4-rc1` — 2026-12-14 ([PR #3](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/3))
 - Added `@exclude` entries for non-window Windows shell hosts (`sihost.exe`, `RuntimeBroker.exe`, `StartMenuExperienceHost.exe`, `ShellExperienceHost.exe`, `SearchHost.exe`, `TextInputHost.exe`) while keeping `ApplicationFrameHost.exe` included for UWP apps.
 - Documented how to exclude games/anti-cheat software via Windhawk's **Advanced → Custom process exclusion list** in both `README.md` and the built-in mod readme.
 - Documented custom `&` access keys in the built-in mod readme and cleaned up completed/dropped roadmap items in `README.md`.
