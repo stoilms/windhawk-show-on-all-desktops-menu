@@ -2,7 +2,7 @@
 // @id              show-on-all-desktops-menu
 // @name            Show on All Desktops in Window Menu
 // @description     Adds "Show this window on all desktops" and "Show windows from this app on all desktops" to the window menu (right-click on the title bar or Alt+Space)
-// @version         0.4-rc3
+// @version         0.4-rc4
 // @author          stoilms
 // @github          https://github.com/stoilms
 // @twitter         https://x.com/stoilms
@@ -773,6 +773,124 @@ static void SetItemState(HMENU menu,
     SetMenuItemInfoW(menu, id, FALSE, &mii);
 }
 
+static void ApplyPinStateToMenu(HMENU menu,
+                                bool ok,
+                                const PinState& state,
+                                const std::wstring& windowText,
+                                const std::wstring& appText) {
+    if (!ok) {
+        // Query timed out (e.g. shell busy); leave items clickable and unticked
+        // since clicking re-queries before toggling.
+        SetItemState(menu, ID_PIN_WINDOW, windowText, true, false);
+        SetItemState(menu, ID_PIN_APP, appText, true, false);
+        return;
+    }
+
+    if (!state.serviceAvailable || !state.hasView) {
+        SetItemState(menu, ID_PIN_WINDOW, windowText, false, false);
+        SetItemState(menu, ID_PIN_APP, appText, false, false);
+        return;
+    }
+
+    SetItemState(menu, ID_PIN_WINDOW, windowText, !state.appPinned,
+                 state.windowPinned || state.appPinned);
+    SetItemState(menu, ID_PIN_APP, appText, state.hasAppId, state.appPinned);
+}
+
+struct CachedPinQuery {
+    HWND hwnd = nullptr;
+    DWORD tick = 0;
+    bool ok = false;
+    PinState state;
+};
+
+static std::mutex g_queryCacheMutex;
+static CachedPinQuery g_queryCache;
+
+static void InvalidateQueryCache(HWND root) {
+    std::lock_guard<std::mutex> lock(g_queryCacheMutex);
+    if (g_queryCache.hwnd == root) {
+        g_queryCache.hwnd = nullptr;
+    }
+}
+
+static bool QueryPinStateCached(HWND root, PinState& outState) {
+    constexpr DWORD kCacheTtlMs = 150;
+    DWORD now = GetTickCount();
+    {
+        std::lock_guard<std::mutex> lock(g_queryCacheMutex);
+        if (g_queryCache.hwnd == root && now - g_queryCache.tick < kCacheTtlMs) {
+            outState = g_queryCache.state;
+            return g_queryCache.ok;
+        }
+    }
+
+    PinState state;
+    bool ok = RunPinWorker(root, PinAction::Query, kQueryTimeoutMs, &state);
+    {
+        std::lock_guard<std::mutex> lock(g_queryCacheMutex);
+        g_queryCache.hwnd = root;
+        g_queryCache.tick = GetTickCount();
+        g_queryCache.ok = ok;
+        g_queryCache.state = state;
+    }
+
+    outState = state;
+    return ok;
+}
+
+static void RefreshMenuState(HWND root, HMENU menu, const wchar_t* source) {
+    if (!root || !menu) {
+        return;
+    }
+
+    static thread_local bool s_inQuery = false;
+    if (s_inQuery) {
+        return;
+    }
+    struct QueryGuard {
+        bool& flag;
+        QueryGuard(bool& f) : flag(f) { flag = true; }
+        ~QueryGuard() { flag = false; }
+    } queryGuard(s_inQuery);
+
+    PinState state;
+    bool ok = QueryPinStateCached(root, state);
+
+    Wh_Log(L"RefreshMenu(%s) hwnd=%p menu=%p ok=%d svc=%d view=%d "
+           L"appId=%d winPin=%d appPin=%d",
+           source, root, menu, (int)ok, (int)state.serviceAvailable,
+           (int)state.hasView, (int)state.hasAppId, (int)state.windowPinned,
+           (int)state.appPinned);
+
+    std::wstring windowText, appText;
+    GetLabels(windowText, appText);
+    ApplyPinStateToMenu(menu, ok, state, windowText, appText);
+}
+
+static void RefreshPreparedSystemMenu(HWND hwnd, const wchar_t* source) {
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (!root) {
+        root = hwnd;
+    }
+
+    PrepareWindow(root);
+
+    {
+        std::lock_guard<std::mutex> lock(g_preparedMutex);
+        if (!g_preparedWindows.count(root)) {
+            return;
+        }
+    }
+
+    HMENU menu = GetSystemMenu(root, FALSE);
+    if (!MenuHasOurItem(menu, ID_PIN_WINDOW)) {
+        return;
+    }
+
+    RefreshMenuState(root, menu, source);
+}
+
 static void OnInitMenuPopup(HWND hwnd, HMENU menu, bool isSystemMenu) {
     HWND root = GetAncestor(hwnd, GA_ROOT);
     if (!root) {
@@ -808,45 +926,7 @@ static void OnInitMenuPopup(HWND hwnd, HMENU menu, bool isSystemMenu) {
         return;
     }
 
-    static thread_local bool s_inQuery = false;
-    if (s_inQuery) {
-        return;
-    }
-    struct QueryGuard {
-        bool& flag;
-        QueryGuard(bool& f) : flag(f) { flag = true; }
-        ~QueryGuard() { flag = false; }
-    } queryGuard(s_inQuery);
-
-    PinState state;
-    bool ok = RunPinWorker(root, PinAction::Query, kQueryTimeoutMs, &state);
-
-    Wh_Log(L"InitMenuPopup hwnd=%p menu=%p isSys=%d ok=%d svc=%d view=%d "
-           L"appId=%d winPin=%d appPin=%d",
-           root, menu, (int)isSystemMenu, (int)ok, (int)state.serviceAvailable,
-           (int)state.hasView, (int)state.hasAppId, (int)state.windowPinned,
-           (int)state.appPinned);
-
-    std::wstring windowText, appText;
-    GetLabels(windowText, appText);
-
-    if (!ok) {
-        // Query timed out (e.g. shell busy); leave items clickable and unticked
-        // since clicking re-queries before toggling.
-        SetItemState(menu, ID_PIN_WINDOW, windowText, true, false);
-        SetItemState(menu, ID_PIN_APP, appText, true, false);
-        return;
-    }
-
-    if (!state.serviceAvailable || !state.hasView) {
-        SetItemState(menu, ID_PIN_WINDOW, windowText, false, false);
-        SetItemState(menu, ID_PIN_APP, appText, false, false);
-        return;
-    }
-
-    SetItemState(menu, ID_PIN_WINDOW, windowText, !state.appPinned,
-                 state.windowPinned || state.appPinned);
-    SetItemState(menu, ID_PIN_APP, appText, state.hasAppId, state.appPinned);
+    RefreshMenuState(root, menu, L"WM_INITMENUPOPUP");
 }
 
 static bool IsOurMenuCommand(HWND hwnd, WPARAM wParam) {
@@ -895,6 +975,8 @@ static void OnOurCommand(HWND hwnd, WPARAM wParam) {
     if (!root) {
         root = hwnd;
     }
+
+    InvalidateQueryCache(root);
 
     RunPinWorker(root,
                  cmd == ID_PIN_WINDOW ? PinAction::ToggleWindow
@@ -945,6 +1027,22 @@ static LRESULT CALLBACK CallWndProcHook(int nCode,
                                     HIWORD(cwp->lParam) != 0);
                     break;
 
+                case WM_NCRBUTTONUP:
+                    RefreshPreparedSystemMenu(cwp->hwnd, L"WM_NCRBUTTONUP");
+                    break;
+
+                case WM_POPUPSYSTEMMENU_:
+                    RefreshPreparedSystemMenu(cwp->hwnd, L"WM_POPUPSYSTEMMENU");
+                    break;
+
+                case WM_CONTEXTMENU:
+                    if (cwp->hwnd == GetAncestor(cwp->hwnd, GA_ROOT)) {
+                        RefreshPreparedSystemMenu(cwp->hwnd, L"WM_CONTEXTMENU");
+                    } else {
+                        PrepareWindow(GetAncestor(cwp->hwnd, GA_ROOT));
+                    }
+                    break;
+
                 case WM_NCDESTROY:
                     ForgetWindow(cwp->hwnd);
                     break;
@@ -955,6 +1053,11 @@ static LRESULT CALLBACK CallWndProcHook(int nCode,
                         // The app will pass it to DefWindowProc, which ignores
                         // unknown commands.
                         OnOurCommand(cwp->hwnd, cwp->wParam);
+                        break;
+                    }
+                    if ((cwp->wParam & 0xFFF0) == SC_KEYMENU ||
+                        (cwp->wParam & 0xFFF0) == SC_MOUSEMENU) {
+                        RefreshPreparedSystemMenu(cwp->hwnd, L"WM_SYSCOMMAND");
                         break;
                     }
                     [[fallthrough]];

@@ -4,6 +4,9 @@ All notable changes to this mod are documented here, in reverse chronological or
 
 ## Unreleased / Release Candidates (targeting `v0.4`)
 
+### `v0.4-rc4` — 2026-12-14 ([PR #3](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/3))
+- Refreshed system menu item states before menu-open messages (`WM_NCRBUTTONUP`, `WM_CONTEXTMENU`, `WM_POPUPSYSTEMMENU`, `WM_SYSCOMMAND` `SC_KEYMENU`/`SC_MOUSEMENU`) with a 150 ms per-window query cache so UWP hosts (`ApplicationFrameHost.exe`) that read `GetSystemMenu` without sending `WM_INITMENUPOPUP` display the real ticked/greyed states.
+
 ### `v0.4-rc3` — 2026-12-14 ([PR #3](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/3))
 - Handled menus cloned from a prepared window's system menu without `dwItemData` in `OnInitMenuPopup`, and added debug logging for `OnInitMenuPopup` state queries.
 
