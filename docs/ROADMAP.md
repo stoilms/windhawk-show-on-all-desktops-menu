@@ -12,9 +12,10 @@ Items deferred from the `v0.2` review, plus remaining manual test cases.
 - **Context:** The mod uses `@include *` so it can attach to any app's window menu. Some games' anti-cheat systems react poorly to injected DLLs.
 - **Next step:** Consider adding an `@exclude` list for common anti-cheat / game executables and/or adding a note in the readme before submitting to the Windhawk mod gallery.
 
-### 3. License & gallery submission metadata
-- **Context:** The mod header currently has no `@license` field and the repo has no `LICENSE` file.
-- **Next step:** Choose a license (e.g. MIT), add a `LICENSE` file to the repo, and add `@license` to `show-on-all-desktops-menu.wh.cpp` prior to submitting to `ramensoftware/windhawk-mods`.
+### 3. Pre-gallery submission checks & compatibility review
+- **Review previous AI reviews in `ramensoftware/windhawk-mods`:** Inspect automated/AI review feedback on recent Windhawk mod gallery PRs and proactively apply relevant improvements (metadata, code style, safety, readme clarity) before submitting.
+- **Check for clashes with existing Windhawk mods:** Review existing Windhawk mods that modify the window system menu, title bar, or virtual desktops, and handle any potential conflicts or edge cases.
+- **Gallery metadata:** Repository `LICENSE` (Apache-2.0) is in place; verify whether `@license` or any other header fields are expected by `ramensoftware/windhawk-mods`.
 
 ### 4. Nice-to-have UX enhancements
 - **Access key mnemonics (`&`)** in default menu item labels for faster keyboard access via Alt+Space.
@@ -27,9 +28,9 @@ Items deferred from the `v0.2` review, plus remaining manual test cases.
 - Elevated application (`cmd.exe` running as administrator) — menu items appear and work.
 - Chromium installed app via Alt+Space — works.
 - Electron-based Bitwarden via Alt+Space — works.
+- **Explorer restart:** Restarted `explorer.exe` while an app was open and used the menu afterward — cached COM reconnect works.
 
-### Remaining to Test
-- **Explorer restart:** Restart `explorer.exe` while an app is open, then open its window menu and toggle the items (verifies cached COM proxy reconnect).
-- **Dialog-based app:** Open a Win32 dialog-based utility after the mod is already loaded and check whether the menu items appear.
+### Remaining to Test (final checks before Windhawk gallery submission)
+- **Dialog-based app:** Open a Win32 dialog-based utility (e.g. `charmap.exe` or `dxdiag.exe`) after the mod is already loaded and check whether the menu items appear.
 - **Cold start after sign-in:** Open a window menu immediately after signing in to verify initial shell query responsiveness and timeout fallback.
-- **Windows 10:** Verify virtual desktop interface compatibility on Windows 10 (currently untested).
+- **Windows 10:** Best-effort / currently untested.
