@@ -2,7 +2,7 @@
 // @id              show-on-all-desktops-menu
 // @name            Show on All Desktops in Window Menu
 // @description     Adds "Show this window on all desktops" and "Show windows from this app on all desktops" to the window menu (right-click on the title bar or Alt+Space)
-// @version         0.4-rc2
+// @version         0.4-rc3
 // @author          stoilms
 // @github          https://github.com/stoilms
 // @twitter         https://x.com/stoilms
@@ -790,8 +790,21 @@ static void OnInitMenuPopup(HWND hwnd, HMENU menu, bool isSystemMenu) {
     }
 
     // Also covers apps that show the system menu themselves with
-    // TrackPopupMenu (e.g. Chromium-based apps), where isSystemMenu is false.
-    if (!MenuHasOurItem(menu, ID_PIN_WINDOW)) {
+    // TrackPopupMenu (e.g. Chromium-based apps), where isSystemMenu is false,
+    // as well as hosts that clone the system menu without preserving
+    // dwItemData.
+    bool hasOurItem = MenuHasOurItem(menu, ID_PIN_WINDOW);
+    if (!hasOurItem && menu && MenuHasCommand(menu, ID_PIN_WINDOW)) {
+        HMENU privateMenu = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_preparedMutex);
+            if (g_preparedWindows.count(root)) {
+                privateMenu = GetSystemMenu(root, FALSE);
+            }
+        }
+        hasOurItem = MenuHasOurItem(privateMenu, ID_PIN_WINDOW);
+    }
+    if (!hasOurItem) {
         return;
     }
 
@@ -807,6 +820,12 @@ static void OnInitMenuPopup(HWND hwnd, HMENU menu, bool isSystemMenu) {
 
     PinState state;
     bool ok = RunPinWorker(root, PinAction::Query, kQueryTimeoutMs, &state);
+
+    Wh_Log(L"InitMenuPopup hwnd=%p menu=%p isSys=%d ok=%d svc=%d view=%d "
+           L"appId=%d winPin=%d appPin=%d",
+           root, menu, (int)isSystemMenu, (int)ok, (int)state.serviceAvailable,
+           (int)state.hasView, (int)state.hasAppId, (int)state.windowPinned,
+           (int)state.appPinned);
 
     std::wstring windowText, appText;
     GetLabels(windowText, appText);

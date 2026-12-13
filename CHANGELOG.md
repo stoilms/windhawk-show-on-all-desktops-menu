@@ -4,6 +4,9 @@ All notable changes to this mod are documented here, in reverse chronological or
 
 ## Unreleased / Release Candidates (targeting `v0.4`)
 
+### `v0.4-rc3` — 2026-12-14 ([PR #3](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/3))
+- Handled menus cloned from a prepared window's system menu without `dwItemData` in `OnInitMenuPopup`, and added debug logging for `OnInitMenuPopup` state queries.
+
 ### `v0.4-rc2` — 2026-12-14 ([PR #3](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/3))
 - Switched synchronous shell state waits in `RunPinWorker` from `WaitForSingleObject` to `CoWaitForMultipleHandles` (with a re-entrancy guard in `OnInitMenuPopup`) so STA UI threads like `ApplicationFrameHost.exe` (Settings, Calculator, and other UWP apps) can service Explorer COM callbacks without deadlocking and correctly show ticked/greyed menu states.
 
