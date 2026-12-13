@@ -2,7 +2,7 @@
 // @id              show-on-all-desktops-menu
 // @name            Show on All Desktops in Window Menu
 // @description     Adds "Show this window on all desktops" and "Show windows from this app on all desktops" to the window menu (right-click on the title bar or Alt+Space)
-// @version         0.1
+// @version         0.2-rc1
 // @author          stoilms
 // @github          https://github.com/stoilms
 // @include         *
@@ -26,9 +26,9 @@ The mod adds the items to each window's own menu and, when one is clicked, asks 
 
 ## Limitations
 
-- It relies on undocumented Windows virtual desktop interfaces, which Microsoft can change in any update. It was written for Windows 11 and should work on Windows 10, but it has only been tested on the build named in the version notes.
+- It relies on undocumented Windows virtual desktop interfaces, which Microsoft can change in any update. It was written for Windows 11 (tested on 26H2) and should work on Windows 10 (untested).
 - Apps that draw their own title bar menu (some Electron apps, for example) don't show the window menu on right-click. Alt+Space usually still works for them.
-- Windows of apps running as administrator may show the items greyed out, because Windows doesn't let an elevated app talk to the non-elevated shell this way.
+- Some elevated or sandboxed apps may still show the items greyed out if Windows blocks communication with the shell (an elevated Command Prompt has been tested to work).
 - Windows that already existed when the mod was turned on get the items once you activate or right-click them, which normally happens before you open the menu.
 
 ## Settings
@@ -53,11 +53,14 @@ You can rename both menu items, for example to match your Windows display langua
 #include <servprov.h>
 
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 // ---------------------------------------------------------------------------
 // Menu item IDs. System menu command IDs must be multiples of 16 and below
@@ -67,6 +70,10 @@ You can rename both menu items, for example to match your Windows display langua
 constexpr UINT ID_PIN_WINDOW = 0x7A10;
 constexpr UINT ID_PIN_APP = 0x7A20;
 constexpr UINT ID_SEPARATOR = 0x7A30;
+
+// Tag stored in MENUITEMINFOW::dwItemData so we can tell our items apart from
+// any app's own items that happen to pick the same command IDs.
+constexpr ULONG_PTR kMenuItemMarker = static_cast<ULONG_PTR>(0x57485344u);  // "WHSD"
 
 constexpr UINT WM_POPUPSYSTEMMENU_ = 0x0313;  // Undocumented, sent by the taskbar.
 
@@ -192,8 +199,8 @@ static void GetLabels(std::wstring& windowText, std::wstring& appText) {
 }
 
 // ---------------------------------------------------------------------------
-// Shell calls (always made on a dedicated MTA worker thread, never on the
-// app's UI thread)
+// Shell calls (always made on a dedicated persistent MTA worker thread, never
+// on the app's UI thread)
 // ---------------------------------------------------------------------------
 
 enum class PinAction { Query, ToggleWindow, ToggleApp };
@@ -206,22 +213,31 @@ struct PinState {
     bool appPinned = false;
 };
 
-static PinState DoPinWork(HWND hwnd, PinAction action) {
-    PinState state;
-
+struct ShellClient {
     IServiceProvider* serviceProvider = nullptr;
     IApplicationViewCollection_* viewCollection = nullptr;
     IVirtualDesktopPinnedApps_* pinnedApps = nullptr;
-    IApplicationView_* view = nullptr;
-    PWSTR appId = nullptr;
 
-    do {
+    void Reset() {
+        SafeRelease(pinnedApps);
+        SafeRelease(viewCollection);
+        SafeRelease(serviceProvider);
+    }
+
+    bool EnsureConnected() {
+        if (serviceProvider && viewCollection && pinnedApps) {
+            return true;
+        }
+
+        Reset();
+
         HRESULT hr = CoCreateInstance(CLSID_ImmersiveShell, nullptr,
                                       CLSCTX_LOCAL_SERVER, IID_IServiceProvider,
                                       (void**)&serviceProvider);
         if (FAILED(hr) || !serviceProvider) {
             Wh_Log(L"ImmersiveShell unavailable: 0x%08X", (unsigned)hr);
-            break;
+            Reset();
+            return false;
         }
 
         hr = serviceProvider->QueryService(
@@ -230,7 +246,8 @@ static PinState DoPinWork(HWND hwnd, PinAction action) {
         if (FAILED(hr) || !viewCollection) {
             Wh_Log(L"IApplicationViewCollection unavailable: 0x%08X",
                    (unsigned)hr);
-            break;
+            Reset();
+            return false;
         }
 
         hr = serviceProvider->QueryService(CLSID_VirtualDesktopPinnedApps,
@@ -239,30 +256,78 @@ static PinState DoPinWork(HWND hwnd, PinAction action) {
         if (FAILED(hr) || !pinnedApps) {
             Wh_Log(L"IVirtualDesktopPinnedApps unavailable: 0x%08X",
                    (unsigned)hr);
+            Reset();
+            return false;
+        }
+
+        return true;
+    }
+
+    ~ShellClient() { Reset(); }
+};
+
+static bool IsRpcDisconnectError(HRESULT hr) {
+    if (HRESULT_FACILITY(hr) == FACILITY_RPC) {
+        return true;
+    }
+    return hr == RPC_E_DISCONNECTED || hr == CO_E_OBJNOTCONNECTED ||
+           hr == HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE) ||
+           hr == HRESULT_FROM_WIN32(RPC_S_CALL_FAILED) ||
+           hr == HRESULT_FROM_WIN32(RPC_S_CALL_FAILED_DNE);
+}
+
+static PinState DoPinWorkOnce(ShellClient& client,
+                              HWND hwnd,
+                              PinAction action,
+                              bool& rpcDisconnected) {
+    PinState state;
+    rpcDisconnected = false;
+
+    IApplicationView_* view = nullptr;
+    PWSTR appId = nullptr;
+
+    do {
+        if (!client.EnsureConnected()) {
             break;
         }
 
         state.serviceAvailable = true;
 
-        hr = viewCollection->GetViewForHwnd(hwnd, &view);
+        HRESULT hr = client.viewCollection->GetViewForHwnd(hwnd, &view);
         if (FAILED(hr) || !view) {
-            Wh_Log(L"No view for window %p: 0x%08X", hwnd, (unsigned)hr);
+            if (IsRpcDisconnectError(hr)) {
+                rpcDisconnected = true;
+            } else {
+                Wh_Log(L"No view for window %p: 0x%08X", hwnd, (unsigned)hr);
+            }
             break;
         }
 
         state.hasView = true;
 
         BOOL pinned = FALSE;
-        if (SUCCEEDED(pinnedApps->IsViewPinned(view, &pinned))) {
+        hr = client.pinnedApps->IsViewPinned(view, &pinned);
+        if (SUCCEEDED(hr)) {
             state.windowPinned = pinned != FALSE;
+        } else if (IsRpcDisconnectError(hr)) {
+            rpcDisconnected = true;
+            break;
         }
 
-        if (SUCCEEDED(view->GetAppUserModelId(&appId)) && appId && *appId) {
+        hr = view->GetAppUserModelId(&appId);
+        if (SUCCEEDED(hr) && appId && *appId) {
             state.hasAppId = true;
             pinned = FALSE;
-            if (SUCCEEDED(pinnedApps->IsAppIdPinned(appId, &pinned))) {
+            hr = client.pinnedApps->IsAppIdPinned(appId, &pinned);
+            if (SUCCEEDED(hr)) {
                 state.appPinned = pinned != FALSE;
+            } else if (IsRpcDisconnectError(hr)) {
+                rpcDisconnected = true;
+                break;
             }
+        } else if (IsRpcDisconnectError(hr)) {
+            rpcDisconnected = true;
+            break;
         }
 
         switch (action) {
@@ -270,8 +335,12 @@ static PinState DoPinWork(HWND hwnd, PinAction action) {
                 break;
 
             case PinAction::ToggleWindow:
-                hr = state.windowPinned ? pinnedApps->UnpinView(view)
-                                        : pinnedApps->PinView(view);
+                hr = state.windowPinned ? client.pinnedApps->UnpinView(view)
+                                        : client.pinnedApps->PinView(view);
+                if (IsRpcDisconnectError(hr)) {
+                    rpcDisconnected = true;
+                    break;
+                }
                 Wh_Log(L"%s window %p: 0x%08X",
                        state.windowPinned ? L"Unpin" : L"Pin", hwnd,
                        (unsigned)hr);
@@ -285,8 +354,12 @@ static PinState DoPinWork(HWND hwnd, PinAction action) {
                     Wh_Log(L"No app ID for window %p", hwnd);
                     break;
                 }
-                hr = state.appPinned ? pinnedApps->UnpinAppID(appId)
-                                     : pinnedApps->PinAppID(appId);
+                hr = state.appPinned ? client.pinnedApps->UnpinAppID(appId)
+                                     : client.pinnedApps->PinAppID(appId);
+                if (IsRpcDisconnectError(hr)) {
+                    rpcDisconnected = true;
+                    break;
+                }
                 Wh_Log(L"%s app %s: 0x%08X",
                        state.appPinned ? L"Unpin" : L"Pin", appId,
                        (unsigned)hr);
@@ -301,43 +374,99 @@ static PinState DoPinWork(HWND hwnd, PinAction action) {
         CoTaskMemFree(appId);
     }
     SafeRelease(view);
-    SafeRelease(pinnedApps);
-    SafeRelease(viewCollection);
-    SafeRelease(serviceProvider);
 
     return state;
 }
 
-struct WorkerContext {
+static PinState DoPinWork(ShellClient& client, HWND hwnd, PinAction action) {
+    bool rpcDisconnected = false;
+    PinState state = DoPinWorkOnce(client, hwnd, action, rpcDisconnected);
+    if (rpcDisconnected) {
+        Wh_Log(L"Shell connection lost, reconnecting");
+        client.Reset();
+        state = DoPinWorkOnce(client, hwnd, action, rpcDisconnected);
+    }
+    return state;
+}
+
+struct PinRequest {
     HWND hwnd = nullptr;
     PinAction action = PinAction::Query;
     PinState result;
+    bool completed = false;
     HANDLE done = nullptr;
-    HMODULE module = nullptr;
 
-    ~WorkerContext() {
+    ~PinRequest() {
         if (done) {
             CloseHandle(done);
         }
     }
 };
 
+struct PinWorkerState {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::deque<std::shared_ptr<PinRequest>> queue;
+    bool stopping = false;
+    HMODULE module = nullptr;
+};
+
+static std::mutex g_workerControlMutex;
+static std::shared_ptr<PinWorkerState> g_worker;
+
 static DWORD WINAPI WorkerThreadProc(LPVOID param) {
     HMODULE module;
     {
-        auto* heapPtr = static_cast<std::shared_ptr<WorkerContext>*>(param);
-        std::shared_ptr<WorkerContext> ctx = *heapPtr;
+        auto* heapPtr = static_cast<std::shared_ptr<PinWorkerState>*>(param);
+        std::shared_ptr<PinWorkerState> state = *heapPtr;
         delete heapPtr;
 
-        module = ctx->module;
+        module = state->module;
 
         HRESULT hrInit = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        ctx->result = DoPinWork(ctx->hwnd, ctx->action);
+        {
+            ShellClient client;
+
+            for (;;) {
+                std::shared_ptr<PinRequest> req;
+                {
+                    std::unique_lock<std::mutex> lock(state->mutex);
+                    state->cv.wait(lock, [&] {
+                        return state->stopping || !state->queue.empty();
+                    });
+                    if (state->stopping) {
+                        break;
+                    }
+                    req = std::move(state->queue.front());
+                    state->queue.pop_front();
+                }
+
+                req->result = DoPinWork(client, req->hwnd, req->action);
+                req->completed = true;
+                if (req->done) {
+                    SetEvent(req->done);
+                }
+            }
+
+            // Release all COM objects before CoUninitialize.
+            client.Reset();
+        }
+
         if (SUCCEEDED(hrInit)) {
             CoUninitialize();
         }
 
-        SetEvent(ctx->done);
+        // Wake any waiters that raced with shutdown.
+        std::deque<std::shared_ptr<PinRequest>> remaining;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            remaining.swap(state->queue);
+        }
+        for (auto& req : remaining) {
+            if (req->done) {
+                SetEvent(req->done);
+            }
+        }
     }
 
     // The worker holds a reference to the mod DLL so that it can't be unloaded
@@ -346,48 +475,99 @@ static DWORD WINAPI WorkerThreadProc(LPVOID param) {
     return 0;
 }
 
-// Runs the shell work on a new thread. If waitMs is 0 the call is
-// fire-and-forget. Returns false if the thread couldn't start or the wait
-// timed out.
+static void StopPinWorker() {
+    std::shared_ptr<PinWorkerState> worker;
+    {
+        std::lock_guard<std::mutex> lock(g_workerControlMutex);
+        worker = std::move(g_worker);
+    }
+    if (!worker) {
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(worker->mutex);
+        worker->stopping = true;
+    }
+    worker->cv.notify_one();
+}
+
+// Runs the shell work on the persistent worker thread (started lazily on first
+// use). If waitMs is 0 the call is fire-and-forget. Returns false if the worker
+// couldn't start or the wait timed out.
 static bool RunPinWorker(HWND hwnd,
                          PinAction action,
                          DWORD waitMs,
                          PinState* out) {
-    auto ctx = std::make_shared<WorkerContext>();
-    ctx->hwnd = hwnd;
-    ctx->action = action;
-    ctx->done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!ctx->done) {
+    if (g_unloading) {
         return false;
     }
 
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-                            reinterpret_cast<LPCWSTR>(&WorkerThreadProc),
-                            &ctx->module)) {
-        return false;
+    auto req = std::make_shared<PinRequest>();
+    req->hwnd = hwnd;
+    req->action = action;
+    if (waitMs > 0) {
+        req->done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!req->done) {
+            return false;
+        }
     }
 
-    auto* heapPtr = new std::shared_ptr<WorkerContext>(ctx);
-    HANDLE thread =
-        CreateThread(nullptr, 0, WorkerThreadProc, heapPtr, 0, nullptr);
-    if (!thread) {
-        delete heapPtr;
-        FreeLibrary(ctx->module);
-        return false;
+    std::shared_ptr<PinWorkerState> worker;
+    {
+        std::lock_guard<std::mutex> lock(g_workerControlMutex);
+        if (g_unloading) {
+            return false;
+        }
+
+        if (!g_worker) {
+            auto state = std::make_shared<PinWorkerState>();
+            if (!GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                    reinterpret_cast<LPCWSTR>(&WorkerThreadProc),
+                    &state->module)) {
+                return false;
+            }
+
+            auto* heapPtr = new std::shared_ptr<PinWorkerState>(state);
+            HANDLE thread = CreateThread(nullptr, 0, WorkerThreadProc, heapPtr,
+                                         0, nullptr);
+            if (!thread) {
+                delete heapPtr;
+                FreeLibrary(state->module);
+                return false;
+            }
+            CloseHandle(thread);
+            g_worker = std::move(state);
+        }
+
+        worker = g_worker;
     }
-    CloseHandle(thread);
+
+    {
+        std::lock_guard<std::mutex> lock(worker->mutex);
+        if (worker->stopping) {
+            return false;
+        }
+        worker->queue.push_back(req);
+    }
+    worker->cv.notify_one();
 
     if (waitMs == 0) {
         return true;
     }
 
-    if (WaitForSingleObject(ctx->done, waitMs) != WAIT_OBJECT_0) {
+    if (WaitForSingleObject(req->done, waitMs) != WAIT_OBJECT_0) {
         Wh_Log(L"Query for window %p timed out", hwnd);
         return false;
     }
 
+    if (!req->completed) {
+        return false;
+    }
+
     if (out) {
-        *out = ctx->result;
+        *out = req->result;
     }
     return true;
 }
@@ -427,32 +607,50 @@ static bool IsEligibleWindow(HWND hwnd) {
     return true;
 }
 
-static bool MenuHasItem(HMENU menu, UINT id) {
-    return GetMenuState(menu, id, MF_BYCOMMAND) != (UINT)-1;
+static bool MenuHasCommand(HMENU menu, UINT id) {
+    return menu && GetMenuState(menu, id, MF_BYCOMMAND) != (UINT)-1;
+}
+
+static bool MenuHasOurItem(HMENU menu, UINT id) {
+    if (!menu) {
+        return false;
+    }
+    MENUITEMINFOW mii = {sizeof(mii)};
+    mii.fMask = MIIM_DATA;
+    return GetMenuItemInfoW(menu, id, FALSE, &mii) &&
+           mii.dwItemData == kMenuItemMarker;
 }
 
 static void InsertTextItem(HMENU menu, UINT pos, UINT id, const wchar_t* text) {
     MENUITEMINFOW mii = {sizeof(mii)};
-    mii.fMask = MIIM_ID | MIIM_STRING | MIIM_FTYPE | MIIM_STATE;
+    mii.fMask = MIIM_ID | MIIM_STRING | MIIM_FTYPE | MIIM_STATE | MIIM_DATA;
     mii.fType = MFT_STRING;
     mii.fState = MFS_ENABLED;
     mii.wID = id;
+    mii.dwItemData = kMenuItemMarker;
     mii.dwTypeData = const_cast<LPWSTR>(text);
     InsertMenuItemW(menu, pos, TRUE, &mii);
 }
 
 static void InsertSeparator(HMENU menu, UINT pos) {
     MENUITEMINFOW mii = {sizeof(mii)};
-    mii.fMask = MIIM_ID | MIIM_FTYPE;
+    mii.fMask = MIIM_ID | MIIM_FTYPE | MIIM_DATA;
     mii.fType = MFT_SEPARATOR;
     mii.wID = ID_SEPARATOR;
+    mii.dwItemData = kMenuItemMarker;
     InsertMenuItemW(menu, pos, TRUE, &mii);
 }
 
 static void RemoveItems(HMENU menu) {
-    DeleteMenu(menu, ID_PIN_WINDOW, MF_BYCOMMAND);
-    DeleteMenu(menu, ID_PIN_APP, MF_BYCOMMAND);
-    DeleteMenu(menu, ID_SEPARATOR, MF_BYCOMMAND);
+    if (MenuHasOurItem(menu, ID_PIN_WINDOW)) {
+        DeleteMenu(menu, ID_PIN_WINDOW, MF_BYCOMMAND);
+    }
+    if (MenuHasOurItem(menu, ID_PIN_APP)) {
+        DeleteMenu(menu, ID_PIN_APP, MF_BYCOMMAND);
+    }
+    if (MenuHasOurItem(menu, ID_SEPARATOR)) {
+        DeleteMenu(menu, ID_SEPARATOR, MF_BYCOMMAND);
+    }
 }
 
 // Adds the items just above "Close":
@@ -462,19 +660,30 @@ static void RemoveItems(HMENU menu) {
 //   Show windows from this app on all desktops
 //   ---------
 //   Close
-static void EnsureItems(HMENU menu) {
-    if (!menu || MenuHasItem(menu, ID_PIN_WINDOW)) {
-        return;
+static bool EnsureItems(HMENU menu) {
+    if (!menu) {
+        return false;
     }
 
-    RemoveItems(menu);  // Clean up any partial leftovers.
+    if (MenuHasOurItem(menu, ID_PIN_WINDOW)) {
+        return true;
+    }
+
+    RemoveItems(menu);  // Clean up any partial leftovers of ours.
+
+    // Don't collide with another app or tool using the same command IDs.
+    if (MenuHasCommand(menu, ID_PIN_WINDOW) ||
+        MenuHasCommand(menu, ID_PIN_APP) ||
+        MenuHasCommand(menu, ID_SEPARATOR)) {
+        return false;
+    }
 
     std::wstring windowText, appText;
     GetLabels(windowText, appText);
 
     int count = GetMenuItemCount(menu);
     if (count < 0) {
-        return;
+        return false;
     }
 
     int closePos = -1;
@@ -494,6 +703,8 @@ static void EnsureItems(HMENU menu) {
         InsertTextItem(menu, count + 1, ID_PIN_WINDOW, windowText.c_str());
         InsertTextItem(menu, count + 2, ID_PIN_APP, appText.c_str());
     }
+
+    return true;
 }
 
 // Gives the window its own copy of the system menu (so the shared default menu
@@ -520,7 +731,9 @@ static void PrepareWindow(HWND hwnd) {
         return;
     }
 
-    EnsureItems(menu);
+    if (!EnsureItems(menu)) {
+        return;
+    }
 
     std::lock_guard<std::mutex> lock(g_preparedMutex);
     g_preparedWindows.insert(hwnd);
@@ -554,14 +767,15 @@ static void OnInitMenuPopup(HWND hwnd, HMENU menu, bool isSystemMenu) {
         // Make sure the window's own menu has the items, for this time if it's
         // the menu being shown, or for next time otherwise.
         HMENU privateMenu = GetSystemMenu(root, FALSE);
-        EnsureItems(privateMenu);
-        std::lock_guard<std::mutex> lock(g_preparedMutex);
-        g_preparedWindows.insert(root);
+        if (EnsureItems(privateMenu)) {
+            std::lock_guard<std::mutex> lock(g_preparedMutex);
+            g_preparedWindows.insert(root);
+        }
     }
 
     // Also covers apps that show the system menu themselves with
     // TrackPopupMenu (e.g. Chromium-based apps), where isSystemMenu is false.
-    if (!menu || !MenuHasItem(menu, ID_PIN_WINDOW)) {
+    if (!MenuHasOurItem(menu, ID_PIN_WINDOW)) {
         return;
     }
 
@@ -571,7 +785,15 @@ static void OnInitMenuPopup(HWND hwnd, HMENU menu, bool isSystemMenu) {
     std::wstring windowText, appText;
     GetLabels(windowText, appText);
 
-    if (!ok || !state.serviceAvailable || !state.hasView) {
+    if (!ok) {
+        // Query timed out (e.g. shell busy); leave items clickable and unticked
+        // since clicking re-queries before toggling.
+        SetItemState(menu, ID_PIN_WINDOW, windowText, true, false);
+        SetItemState(menu, ID_PIN_APP, appText, true, false);
+        return;
+    }
+
+    if (!state.serviceAvailable || !state.hasView) {
         SetItemState(menu, ID_PIN_WINDOW, windowText, false, false);
         SetItemState(menu, ID_PIN_APP, appText, false, false);
         return;
@@ -582,9 +804,26 @@ static void OnInitMenuPopup(HWND hwnd, HMENU menu, bool isSystemMenu) {
     SetItemState(menu, ID_PIN_APP, appText, state.hasAppId, state.appPinned);
 }
 
-static bool IsOurCommand(WPARAM wParam) {
+static bool IsOurMenuCommand(HWND hwnd, WPARAM wParam) {
     UINT cmd = (UINT)(wParam & 0xFFF0);
-    return cmd == ID_PIN_WINDOW || cmd == ID_PIN_APP;
+    if (cmd != ID_PIN_WINDOW && cmd != ID_PIN_APP) {
+        return false;
+    }
+
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (!root) {
+        root = hwnd;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(g_preparedMutex);
+        if (!g_preparedWindows.count(root)) {
+            return false;
+        }
+    }
+
+    HMENU menu = GetSystemMenu(root, FALSE);
+    return MenuHasOurItem(menu, cmd);
 }
 
 static void OnOurCommand(HWND hwnd, WPARAM wParam) {
@@ -650,35 +889,37 @@ struct InFlightGuard {
 static LRESULT CALLBACK CallWndProcHook(int nCode,
                                         WPARAM wParam,
                                         LPARAM lParam) {
-    if (nCode == HC_ACTION && !g_unloading) {
+    if (nCode == HC_ACTION) {
         InFlightGuard guard;
-        const CWPSTRUCT* cwp = reinterpret_cast<const CWPSTRUCT*>(lParam);
+        if (!g_unloading) {
+            const CWPSTRUCT* cwp = reinterpret_cast<const CWPSTRUCT*>(lParam);
 
-        switch (cwp->message) {
-            case WM_INITMENUPOPUP:
-                OnInitMenuPopup(cwp->hwnd, (HMENU)cwp->wParam,
-                                HIWORD(cwp->lParam) != 0);
-                break;
-
-            case WM_NCDESTROY:
-                ForgetWindow(cwp->hwnd);
-                break;
-
-            case WM_SYSCOMMAND:
-                if (IsOurCommand(cwp->wParam)) {
-                    // Sent (e.g. by apps that track the menu themselves). The
-                    // app will pass it to DefWindowProc, which ignores unknown
-                    // commands.
-                    OnOurCommand(cwp->hwnd, cwp->wParam);
+            switch (cwp->message) {
+                case WM_INITMENUPOPUP:
+                    OnInitMenuPopup(cwp->hwnd, (HMENU)cwp->wParam,
+                                    HIWORD(cwp->lParam) != 0);
                     break;
-                }
-                [[fallthrough]];
 
-            default:
-                if (IsMenuTriggerMessage(cwp->message, cwp->wParam)) {
-                    PrepareWindow(GetAncestor(cwp->hwnd, GA_ROOT));
-                }
-                break;
+                case WM_NCDESTROY:
+                    ForgetWindow(cwp->hwnd);
+                    break;
+
+                case WM_SYSCOMMAND:
+                    if (IsOurMenuCommand(cwp->hwnd, cwp->wParam)) {
+                        // Sent (e.g. by apps that track the menu themselves).
+                        // The app will pass it to DefWindowProc, which ignores
+                        // unknown commands.
+                        OnOurCommand(cwp->hwnd, cwp->wParam);
+                        break;
+                    }
+                    [[fallthrough]];
+
+                default:
+                    if (IsMenuTriggerMessage(cwp->message, cwp->wParam)) {
+                        PrepareWindow(GetAncestor(cwp->hwnd, GA_ROOT));
+                    }
+                    break;
+            }
         }
     }
 
@@ -688,18 +929,21 @@ static LRESULT CALLBACK CallWndProcHook(int nCode,
 static LRESULT CALLBACK GetMessageHook(int nCode,
                                        WPARAM wParam,
                                        LPARAM lParam) {
-    if (nCode == HC_ACTION && !g_unloading) {
+    if (nCode == HC_ACTION) {
         InFlightGuard guard;
-        MSG* msg = reinterpret_cast<MSG*>(lParam);
+        if (!g_unloading) {
+            MSG* msg = reinterpret_cast<MSG*>(lParam);
 
-        if (msg->message == WM_SYSCOMMAND && IsOurCommand(msg->wParam)) {
-            if (wParam == PM_REMOVE) {
-                // Posted by the menu loop. Handle it and swallow it.
-                OnOurCommand(msg->hwnd, msg->wParam);
-                msg->message = WM_NULL;
+            if (msg->message == WM_SYSCOMMAND &&
+                IsOurMenuCommand(msg->hwnd, msg->wParam)) {
+                if (wParam == PM_REMOVE) {
+                    // Posted by the menu loop. Handle it and swallow it.
+                    OnOurCommand(msg->hwnd, msg->wParam);
+                    msg->message = WM_NULL;
+                }
+            } else if (IsMenuTriggerMessage(msg->message, msg->wParam)) {
+                PrepareWindow(GetAncestor(msg->hwnd, GA_ROOT));
             }
-        } else if (IsMenuTriggerMessage(msg->message, msg->wParam)) {
-            PrepareWindow(GetAncestor(msg->hwnd, GA_ROOT));
         }
     }
 
@@ -754,11 +998,15 @@ static void EnsureThreadHooks() {
 static void RemoveAllThreadHooks() {
     std::lock_guard<std::mutex> lock(g_threadHooksMutex);
     for (auto& [tid, hooks] : g_threadHooks) {
-        if (hooks.callWndProc) {
-            UnhookWindowsHookEx(hooks.callWndProc);
-        }
-        if (hooks.getMessage) {
-            UnhookWindowsHookEx(hooks.getMessage);
+        // Windows removes a thread's hooks automatically when it exits, so
+        // skip exited threads to avoid unhooking a stale handle value.
+        if (WaitForSingleObject(hooks.thread, 0) != WAIT_OBJECT_0) {
+            if (hooks.callWndProc) {
+                UnhookWindowsHookEx(hooks.callWndProc);
+            }
+            if (hooks.getMessage) {
+                UnhookWindowsHookEx(hooks.getMessage);
+            }
         }
         CloseHandle(hooks.thread);
     }
@@ -924,6 +1172,14 @@ void Wh_ModUninit() {
 
     RemoveAllThreadHooks();
 
+    // Give hook calls that were already running a moment to finish before
+    // cleaning up menus.
+    for (int i = 0; i < 50 && g_hooksInFlight > 0; i++) {
+        Sleep(10);
+    }
+
+    StopPinWorker();
+
     // Take the items out of every menu we changed.
     std::unordered_set<HWND> windows;
     {
@@ -937,11 +1193,6 @@ void Wh_ModUninit() {
                 RemoveItems(menu);
             }
         }
-    }
-
-    // Give hook calls that were already running a moment to finish.
-    for (int i = 0; i < 50 && g_hooksInFlight > 0; i++) {
-        Sleep(10);
     }
 }
 

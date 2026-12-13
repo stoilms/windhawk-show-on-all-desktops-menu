@@ -15,4 +15,6 @@ The items are ticked when the option is on, just like in Task View, and clicking
 
 ## Status
 
-Early version (0.1), tested on Windows 11 26H2. It relies on undocumented Windows virtual desktop interfaces, so a future Windows update could break it. Windows 10 support is best effort and untested. A submission to the Windhawk mod gallery is planned.
+Early version (`0.2-rc1`, targeting `0.2`), tested on Windows 11 26H2. It relies on undocumented Windows virtual desktop interfaces, so a future Windows update could break it. Windows 10 support is best effort and untested. A submission to the Windhawk mod gallery is planned.
+
+See [CHANGELOG.md](CHANGELOG.md) for version history and [docs/ROADMAP.md](docs/ROADMAP.md) for planned improvements and remaining test cases.
