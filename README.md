@@ -62,7 +62,6 @@ See [Changelog](./CHANGELOG.md) for full version history.
 
 ### Future Enhancements
 - **Localized default labels** read from Windows' own shell resources instead of hardcoded English defaults (while keeping user overrides in settings).
-- **Hide instead of grey out** setting for windows that cannot be shown on all desktops.
 
 ## License
 
