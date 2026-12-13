@@ -1,6 +1,6 @@
 # Roadmap & Deferred Items
 
-Items deferred from the `v0.2-rc1` review, plus remaining manual test cases.
+Items deferred from the `v0.2` review, plus remaining manual test cases.
 
 ## Deferred Improvements
 
