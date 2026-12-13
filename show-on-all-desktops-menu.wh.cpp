@@ -2,9 +2,12 @@
 // @id              show-on-all-desktops-menu
 // @name            Show on All Desktops in Window Menu
 // @description     Adds "Show this window on all desktops" and "Show windows from this app on all desktops" to the window menu (right-click on the title bar or Alt+Space)
-// @version         0.2
+// @version         0.3
 // @author          stoilms
 // @github          https://github.com/stoilms
+// @twitter         https://x.com/stoilms
+// @homepage        https://stoilms.com/
+// @license         Apache-2.0
 // @include         *
 // @compilerOptions -lole32 -luuid
 // ==/WindhawkMod==

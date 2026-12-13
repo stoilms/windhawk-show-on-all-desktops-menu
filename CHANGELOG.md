@@ -4,6 +4,10 @@ All notable changes to this mod are documented here, in reverse chronological or
 
 ## Released
 
+### `v0.3` — 2026-12-14 ([PR #2](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/2))
+- Added `@twitter`, `@homepage`, and `@license Apache-2.0` to the mod metadata header to match `windhawk-multi-monitor-osd`.
+- Updated the `README.md` roadmap to add screenshots (GitHub README and built-in mod description) and remove Windows 10 verification.
+
 ### `v0.2` — 2026-12-14 ([PR #1](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/1))
 - Replaced per-call worker threads with a persistent, lazily started MTA worker thread that caches the Explorer shell COM interfaces and automatically reconnects if Explorer restarts.
 - Left menu items clickable and unticked if a shell state query times out instead of greying them out (clicking re-queries before toggling).

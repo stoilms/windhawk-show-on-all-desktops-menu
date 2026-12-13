@@ -5,7 +5,7 @@ A [Windhawk](https://windhawk.net/) mod that adds the two Task View virtual desk
 - **Show this window on all desktops**
 - **Show windows from this app on all desktops**
 
-## Features (v0.2)
+## Features (v0.3)
 
 - **Native Task View behavior:** Items are ticked when active, and clicking a ticked item turns it off again. When the whole app is shown on all desktops, the per-window item is ticked and greyed out because it has no separate effect in that state.
 - **Persistent shell worker:** Runs all shell COM calls on a lazily started background MTA worker thread so app UI threads are never blocked, caches the Explorer COM interfaces, and automatically reconnects if `explorer.exe` restarts.
@@ -52,10 +52,10 @@ See [Changelog](./CHANGELOG.md) for full version history.
 ## Roadmap
 
 ### Pre-Gallery Submission
+- **Screenshots:** Add screenshots to the GitHub `README.md` and the mod's built-in description (`WindhawkModReadme`).
 - **Review previous Windhawk gallery AI reviews:** Inspect automated/AI review feedback on recent `ramensoftware/windhawk-mods` PRs and proactively apply relevant improvements (metadata, code style, safety, readme clarity) before submitting.
 - **Check compatibility with existing Windhawk mods:** Review existing Windhawk mods that modify the window system menu, title bar, or virtual desktops, and handle potential clashes or edge cases.
 - **Process exclusions (`@exclude`):** Evaluate adding an `@exclude` list or readme guidance for games and anti-cheat software alongside `@include *`.
-- **Gallery metadata:** Verify whether `@license` or any additional header fields are expected by `ramensoftware/windhawk-mods`.
 - **Final pre-gallery tests:**
   - **Dialog-based app:** Test a Win32 dialog-based utility (e.g. `charmap.exe` or `dxdiag.exe`) launched after the mod is already enabled; if missed, also hook `CreateDialogIndirectParamAorW` and `DialogBoxIndirectParamAorW`.
   - **Cold start after sign-in:** Open a window menu immediately after signing in to verify initial shell query responsiveness and timeout fallback.
@@ -64,7 +64,6 @@ See [Changelog](./CHANGELOG.md) for full version history.
 - **Access key mnemonics (`&`)** in default menu item labels for faster keyboard navigation via `Alt+Space`.
 - **Localized default labels** read from Windows' own shell resources instead of hardcoded English defaults (while keeping user overrides in settings).
 - **Hide instead of grey out** setting for windows that cannot be shown on all desktops.
-- **Windows 10 verification** once tested on a Windows 10 machine.
 
 ## License
 
