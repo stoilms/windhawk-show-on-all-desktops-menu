@@ -16,7 +16,7 @@ A [Windhawk](https://windhawk.net/) mod that adds the two Task View virtual desk
 
 ## Settings
 
-Updated labels take effect automatically the next time any window menu opens.
+Updated labels take effect automatically the next time any window menu opens. You can include `&` before a letter in either label to assign a custom keyboard access key (for example, `Show this &window on all desktops`).
 
 | Setting | Default | Description |
 | :--- | :--- | :--- |
@@ -61,7 +61,6 @@ See [Changelog](./CHANGELOG.md) for full version history.
   - **Cold start after sign-in:** Open a window menu immediately after signing in to verify initial shell query responsiveness and timeout fallback.
 
 ### Future Enhancements
-- **Access key mnemonics (`&`)** in default menu item labels for faster keyboard navigation via `Alt+Space`.
 - **Localized default labels** read from Windows' own shell resources instead of hardcoded English defaults (while keeping user overrides in settings).
 - **Hide instead of grey out** setting for windows that cannot be shown on all desktops.
 
