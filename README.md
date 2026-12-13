@@ -1,20 +1,71 @@
-# Show on All Desktops in Window Menu
+# Windhawk: Show on All Desktops in Window Menu
 
-A [Windhawk](https://windhawk.net) mod that adds the two Task View options to the normal window menu (right-click on a window's title bar, Alt+Space, or Shift+right-click on its taskbar button):
+A [Windhawk](https://windhawk.net/) mod that adds the two Task View virtual desktop options to the standard window system menu (right-click a window's title bar, press `Alt+Space`, or `Shift+right-click` its taskbar button):
 
 - **Show this window on all desktops**
 - **Show windows from this app on all desktops**
 
-The items are ticked when the option is on, just like in Task View, and clicking a ticked item turns it off again.
+## Features (v0.2)
 
-## Install
+- **Native Task View behavior:** Items are ticked when active, and clicking a ticked item turns it off again. When the whole app is shown on all desktops, the per-window item is ticked and greyed out because it has no separate effect in that state.
+- **Persistent shell worker:** Runs all shell COM calls on a lazily started background MTA worker thread so app UI threads are never blocked, caches the Explorer COM interfaces, and automatically reconnects if `explorer.exe` restarts.
+- **Graceful timeout fallback:** If a shell state query times out (e.g. while Explorer is busy), the items stay clickable and unticked rather than greyed out, and clicking re-queries the real state before toggling.
+- **Safe menu item tagging:** Tags inserted menu items with a `MENUITEMINFOW::dwItemData` marker so the mod never collides with, modifies, removes, or swallows another app's menu commands that happen to use the same IDs.
+- **Clean unload:** Waits for in-flight hooks and removes all added menu items from every modified window when the mod is disabled or unloaded.
+- **Customizable labels:** Rename both menu items in settings (for example, to match your Windows display language).
 
-1. In Windhawk, click **Create a new mod**.
-2. Replace the template with the contents of [`show-on-all-desktops-menu.wh.cpp`](show-on-all-desktops-menu.wh.cpp).
-3. Click **Compile Mod**, then **Exit Editing Mode**.
+## Settings
 
-## Status
+Updated labels take effect automatically the next time any window menu opens.
 
-Early version (`0.2`), tested on Windows 11 26H2. It relies on undocumented Windows virtual desktop interfaces, so a future Windows update could break it. Windows 10 support is best effort and untested. A submission to the Windhawk mod gallery is planned.
+| Setting | Default | Description |
+| :--- | :--- | :--- |
+| **Window item label** (`windowItemText`) | `Show this window on all desktops` | Text of the menu item that shows only this window on all desktops. |
+| **App item label** (`appItemText`) | `Show windows from this app on all desktops` | Text of the menu item that shows every window of this app on all desktops. |
 
-See [CHANGELOG.md](CHANGELOG.md) for version history and [docs/ROADMAP.md](docs/ROADMAP.md) for planned improvements and remaining test cases.
+## Installation
+
+A submission to the official Windhawk mods gallery is planned. For now, install manually:
+
+1. Install [Windhawk](https://windhawk.net/).
+2. Open Windhawk and click **Create a new mod** (bottom-right).
+3. Replace the entire editor contents with [`show-on-all-desktops-menu.wh.cpp`](./show-on-all-desktops-menu.wh.cpp).
+4. Click **Compile mod** and then **Exit editing mode**.
+
+See [Changelog](./CHANGELOG.md) for full version history.
+
+## Compatibility
+
+- **OS:** Windows 11 (best-effort support for Windows 10, currently untested)
+- **Architecture:** `x86-64` and `x86`
+- **Target Process:** `*` (all processes, excluding Windhawk's own UI processes by Windhawk's default safety rules)
+- **Tested environment:** Windows 11 26H2 — verified with standard Win32 windows, elevated apps (`cmd.exe` as administrator), Chromium installed apps (`Alt+Space`), Electron-based Bitwarden (`Alt+Space`), and `explorer.exe` restart while apps remain open.
+
+## Known Limitations
+
+- **Undocumented Windows interfaces:** Relies on undocumented Windows virtual desktop shell interfaces (`ImmersiveShell`, `IApplicationViewCollection`, `IVirtualDesktopPinnedApps`), which Microsoft can change in any Windows update.
+- **Custom title bar menus:** Apps that draw their own title bar menu (for example, some Electron apps) don't show the standard window menu on title-bar right-click. `Alt+Space` usually still opens it.
+- **Elevated or sandboxed apps:** Some elevated or sandboxed apps may show the items greyed out if Windows restricts shell COM communication (an elevated Command Prompt has been tested to work).
+- **Windhawk UI:** Windhawk intentionally does not inject `@include *` mods into its own processes, so Windhawk's own window menu is unaffected.
+- **Pre-existing windows:** Windows that already existed when the mod was enabled get the items once activated or right-clicked, which normally happens before opening the menu.
+
+## Roadmap
+
+### Pre-Gallery Submission
+- **Review previous Windhawk gallery AI reviews:** Inspect automated/AI review feedback on recent `ramensoftware/windhawk-mods` PRs and proactively apply relevant improvements (metadata, code style, safety, readme clarity) before submitting.
+- **Check compatibility with existing Windhawk mods:** Review existing Windhawk mods that modify the window system menu, title bar, or virtual desktops, and handle potential clashes or edge cases.
+- **Process exclusions (`@exclude`):** Evaluate adding an `@exclude` list or readme guidance for games and anti-cheat software alongside `@include *`.
+- **Gallery metadata:** Verify whether `@license` or any additional header fields are expected by `ramensoftware/windhawk-mods`.
+- **Final pre-gallery tests:**
+  - **Dialog-based app:** Test a Win32 dialog-based utility (e.g. `charmap.exe` or `dxdiag.exe`) launched after the mod is already enabled; if missed, also hook `CreateDialogIndirectParamAorW` and `DialogBoxIndirectParamAorW`.
+  - **Cold start after sign-in:** Open a window menu immediately after signing in to verify initial shell query responsiveness and timeout fallback.
+
+### Future Enhancements
+- **Access key mnemonics (`&`)** in default menu item labels for faster keyboard navigation via `Alt+Space`.
+- **Localized default labels** read from Windows' own shell resources instead of hardcoded English defaults (while keeping user overrides in settings).
+- **Hide instead of grey out** setting for windows that cannot be shown on all desktops.
+- **Windows 10 verification** once tested on a Windows 10 machine.
+
+## License
+
+Licensed under the [Apache License 2.0](./LICENSE).
