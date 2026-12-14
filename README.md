@@ -5,7 +5,7 @@ A [Windhawk](https://windhawk.net/) mod that adds the two Task View virtual desk
 - **Show this window on all desktops**
 - **Show windows from this app on all desktops**
 
-## Features (v0.4)
+## Features (v0.5-rc1)
 
 - **Native Task View behavior:** Items are ticked when active, and clicking a ticked item turns it off again. When the whole app is shown on all desktops, the per-window item is ticked and greyed out because it has no separate effect in that state.
 - **Persistent shell worker:** Runs all shell COM calls on a lazily started background MTA worker thread so app UI threads are never blocked, caches the Explorer COM interfaces, and automatically reconnects if `explorer.exe` restarts.
@@ -50,12 +50,16 @@ See [Changelog](./CHANGELOG.md) for full version history.
 - **Pre-existing windows:** Windows that already existed when the mod was enabled get the items once activated or right-clicked, which normally happens before opening the menu.
 - **Games & anti-cheat software:** Because the mod targets all processes (`*`), if you play multiplayer games with anti-cheat (or any game that dislikes DLL injection), add the game's executable or folder (e.g. `*\steamapps\*`) to this mod's **Advanced → Custom process exclusion list** (or Windhawk's global exclusion list).
 
+## Compatible & Related Mods
+
+- **Other window-menu mods** (`always-on-top`, `window-resize-lock`, `explorer-name-windows`, `console-quick-paste`, `pwa-tray-center`): This mod uses non-overlapping command IDs (`0x8D10`–`0x8D30`), tags its items with `MENUITEMINFOW::dwItemData` so it never touches or swallows foreign menu commands, and automatically re-inserts its items if another mod or app resets the system menu (`GetSystemMenu(hwnd, TRUE)`).
+- **Virtual desktop mods** (`virtual-desktop-helper`, `secondary-monitor-pin`): Because pin state is queried live from Explorer when opening the menu and before toggling, external pin/unpin changes stay in sync. Note that if you use `secondary-monitor-pin`, manually unpinning a window on a secondary monitor may be re-pinned by that mod when the window moves or regains focus.
+
 ## Roadmap
 
 ### Pre-Gallery Submission
 - **Screenshots:** Add screenshots to the GitHub `README.md` and the mod's built-in description (`WindhawkModReadme`).
 - **Review previous Windhawk gallery AI reviews:** Inspect automated/AI review feedback on recent `ramensoftware/windhawk-mods` PRs and proactively apply relevant improvements (metadata, code style, safety, readme clarity) before submitting.
-- **Check compatibility with existing Windhawk mods:** Review existing Windhawk mods that modify the window system menu, title bar, or virtual desktops, and handle potential clashes or edge cases.
 - **Final pre-gallery tests:**
   - **Dialog-based app:** Test a Win32 dialog-based utility (e.g. `charmap.exe` or `dxdiag.exe`) launched after the mod is already enabled; if missed, also hook `CreateDialogIndirectParamAorW` and `DialogBoxIndirectParamAorW`.
   - **Cold start after sign-in:** Open a window menu immediately after signing in to verify initial shell query responsiveness and timeout fallback.

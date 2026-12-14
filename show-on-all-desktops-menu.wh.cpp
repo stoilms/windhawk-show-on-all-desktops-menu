@@ -2,7 +2,7 @@
 // @id              show-on-all-desktops-menu
 // @name            Show on All Desktops in Window Menu
 // @description     Adds "Show this window on all desktops" and "Show windows from this app on all desktops" to the window menu (right-click on the title bar or Alt+Space)
-// @version         0.4
+// @version         0.5-rc1
 // @author          stoilms
 // @github          https://github.com/stoilms
 // @twitter         https://x.com/stoilms
@@ -74,12 +74,15 @@ You can rename both menu items, for example to match your Windows display langua
 
 // ---------------------------------------------------------------------------
 // Menu item IDs. System menu command IDs must be multiples of 16 and below
-// 0xF000 (the low four bits are used internally by Windows).
+// 0xF000 (the low four bits are used internally by Windows). Chosen outside
+// ranges used by other Windhawk system-menu mods (e.g. console-quick-paste
+// 0x6FFF..0x7FFF, window-resize-lock 0x5A10..0x5A30, always-on-top 0xEFE0,
+// pwa-tray-center 0x0B80).
 // ---------------------------------------------------------------------------
 
-constexpr UINT ID_PIN_WINDOW = 0x7A10;
-constexpr UINT ID_PIN_APP = 0x7A20;
-constexpr UINT ID_SEPARATOR = 0x7A30;
+constexpr UINT ID_PIN_WINDOW = 0x8D10;
+constexpr UINT ID_PIN_APP = 0x8D20;
+constexpr UINT ID_SEPARATOR = 0x8D30;
 
 // Tag stored in MENUITEMINFOW::dwItemData so we can tell our items apart from
 // any app's own items that happen to pick the same command IDs.
@@ -838,7 +841,11 @@ static void SyncSystemMenuAfterToggle(HWND root, const PinState& state) {
 
     HMENU menu = GetSystemMenu(root, FALSE);
     if (!MenuHasOurItem(menu, ID_PIN_WINDOW)) {
-        return;
+        // Re-insert if another mod or the app reset the system menu via
+        // GetSystemMenu(hwnd, TRUE).
+        if (!IsEligibleWindow(root) || !EnsureItems(menu)) {
+            return;
+        }
     }
 
     std::wstring windowText, appText;
@@ -947,7 +954,11 @@ static void RefreshPreparedSystemMenu(HWND hwnd, const wchar_t* source) {
 
     HMENU menu = GetSystemMenu(root, FALSE);
     if (!MenuHasOurItem(menu, ID_PIN_WINDOW)) {
-        return;
+        // Re-insert if another mod or the app reset the system menu via
+        // GetSystemMenu(hwnd, TRUE).
+        if (!IsEligibleWindow(root) || !EnsureItems(menu)) {
+            return;
+        }
     }
 
     RefreshMenuState(root, menu, source);
