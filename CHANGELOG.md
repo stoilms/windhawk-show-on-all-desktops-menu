@@ -4,6 +4,12 @@ All notable changes to this mod are documented here, in reverse chronological or
 
 ## Released
 
+### `v0.4` — 2026-12-14 ([PR #3](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/3))
+- Fixed UWP / `ApplicationFrameHost.exe` apps (such as Settings and Calculator) not displaying ticked/greyed menu states by refreshing the system menu on posted/sent menu-open messages (`WM_NCRBUTTONUP`, `WM_POPUPSYSTEMMENU`, `WM_CONTEXTMENU`, `WM_SYSCOMMAND` `SC_KEYMENU`/`SC_MOUSEMENU`) with a 150 ms per-window query cache, syncing the system menu immediately after each toggle, and re-querying `IsViewPinned` after `PinAppID`/`UnpinAppID`.
+- Hardened graceful degradation against shell COM hangs: bounded the persistent worker queue (`kMaxPendingRequests = 4`), added a 5-second timeout backoff (`g_shellBackoffUntil`), guarded post-toggle sync on `g_unloading` and `serviceAvailable`, and switched timers to `GetTickCount64()`.
+- Added `@exclude` entries for non-window Windows shell hosts (`sihost.exe`, `RuntimeBroker.exe`, `StartMenuExperienceHost.exe`, `ShellExperienceHost.exe`, `SearchHost.exe`, `TextInputHost.exe`) while keeping `ApplicationFrameHost.exe` included for UWP apps.
+- Documented how to exclude games/anti-cheat software via Windhawk's **Advanced → Custom process exclusion list** and custom `&` access keys in both `README.md` and the built-in mod readme, and cleaned up completed/dropped roadmap items.
+
 ### `v0.3` — 2026-12-14 ([PR #2](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/2))
 - Added `@twitter`, `@homepage`, and `@license Apache-2.0` to the mod metadata header to match `windhawk-multi-monitor-osd`.
 - Updated the `README.md` roadmap to add screenshots (GitHub README and built-in mod description) and remove Windows 10 verification.
