@@ -2,7 +2,7 @@
 // @id              show-on-all-desktops-menu
 // @name            Show on All Desktops in Window Menu
 // @description     Adds "Show this window on all desktops" and "Show windows from this app on all desktops" to the window menu (right-click on the title bar or Alt+Space)
-// @version         0.4-rc7
+// @version         0.4-rc8
 // @author          stoilms
 // @github          https://github.com/stoilms
 // @twitter         https://x.com/stoilms
@@ -88,6 +88,9 @@ constexpr ULONG_PTR kMenuItemMarker = static_cast<ULONG_PTR>(0x57485344u);  // "
 constexpr UINT WM_POPUPSYSTEMMENU_ = 0x0313;  // Undocumented, sent by the taskbar.
 
 constexpr DWORD kQueryTimeoutMs = 250;
+constexpr ULONGLONG kTimeoutBackoffMs = 5000;
+constexpr ULONGLONG kQueryCacheTtlMs = 150;
+constexpr size_t kMaxPendingRequests = 4;
 
 // ---------------------------------------------------------------------------
 // Undocumented shell interfaces (stable since Windows 10 20H1 as far as is
@@ -382,6 +385,8 @@ static PinState DoPinWorkOnce(ShellClient& client,
                     if (SUCCEEDED(
                             client.pinnedApps->IsViewPinned(view, &viewPinned))) {
                         state.windowPinned = viewPinned != FALSE;
+                    } else if (!state.appPinned) {
+                        state.windowPinned = false;
                     }
                 }
                 break;
@@ -431,6 +436,7 @@ struct PinWorkerState {
 
 static std::mutex g_workerControlMutex;
 static std::shared_ptr<PinWorkerState> g_worker;
+static std::atomic<ULONGLONG> g_shellBackoffUntil{0};
 
 static void SyncSystemMenuAfterToggle(HWND root, const PinState& state);
 
@@ -526,6 +532,12 @@ static bool RunPinWorker(HWND hwnd,
         return false;
     }
 
+    // If a previous shell query timed out, avoid stalling the UI thread
+    // repeatedly while Explorer is hung or broken.
+    if (waitMs > 0 && GetTickCount64() < g_shellBackoffUntil.load()) {
+        return false;
+    }
+
     auto req = std::make_shared<PinRequest>();
     req->hwnd = hwnd;
     req->action = action;
@@ -572,6 +584,11 @@ static bool RunPinWorker(HWND hwnd,
         if (worker->stopping) {
             return false;
         }
+        // Bound the queue so a hung COM call cannot pile up requests.
+        if (worker->queue.size() >= kMaxPendingRequests) {
+            Wh_Log(L"Worker queue full, skipping request for window %p", hwnd);
+            return false;
+        }
         worker->queue.push_back(req);
     }
     worker->cv.notify_one();
@@ -580,16 +597,13 @@ static bool RunPinWorker(HWND hwnd,
         return true;
     }
 
-    // Use CoWaitForMultipleHandles so STA UI threads (such as
-    // ApplicationFrameHost.exe for UWP apps) keep dispatching incoming COM
-    // calls from Explorer while waiting, avoiding a re-entrancy deadlock.
-    DWORD index = 0;
-    HRESULT hrWait = CoWaitForMultipleHandles(0, waitMs, 1, &req->done, &index);
-    if (hrWait != S_OK) {
-        Wh_Log(L"Query for window %p timed out (0x%08X)", hwnd,
-               (unsigned)hrWait);
+    if (WaitForSingleObject(req->done, waitMs) != WAIT_OBJECT_0) {
+        Wh_Log(L"Query for window %p timed out", hwnd);
+        g_shellBackoffUntil.store(GetTickCount64() + kTimeoutBackoffMs);
         return false;
     }
+
+    g_shellBackoffUntil.store(0);
 
     if (!req->completed) {
         return false;
@@ -811,7 +825,7 @@ static void ApplyPinStateToMenu(HMENU menu,
 }
 
 static void SyncSystemMenuAfterToggle(HWND root, const PinState& state) {
-    if (!root || !IsWindow(root)) {
+    if (g_unloading || !root || !IsWindow(root) || !state.serviceAvailable) {
         return;
     }
 
@@ -834,7 +848,7 @@ static void SyncSystemMenuAfterToggle(HWND root, const PinState& state) {
 
 struct CachedPinQuery {
     HWND hwnd = nullptr;
-    DWORD tick = 0;
+    ULONGLONG tick = 0;
     bool ok = false;
     PinState state;
 };
@@ -850,11 +864,10 @@ static void InvalidateQueryCache(HWND root) {
 }
 
 static bool QueryPinStateCached(HWND root, PinState& outState) {
-    constexpr DWORD kCacheTtlMs = 150;
-    DWORD now = GetTickCount();
+    ULONGLONG now = GetTickCount64();
     {
         std::lock_guard<std::mutex> lock(g_queryCacheMutex);
-        if (g_queryCache.hwnd == root && now - g_queryCache.tick < kCacheTtlMs) {
+        if (g_queryCache.hwnd == root && now - g_queryCache.tick < kQueryCacheTtlMs) {
             outState = g_queryCache.state;
             return g_queryCache.ok;
         }
@@ -865,13 +878,27 @@ static bool QueryPinStateCached(HWND root, PinState& outState) {
     {
         std::lock_guard<std::mutex> lock(g_queryCacheMutex);
         g_queryCache.hwnd = root;
-        g_queryCache.tick = GetTickCount();
+        g_queryCache.tick = GetTickCount64();
         g_queryCache.ok = ok;
         g_queryCache.state = state;
     }
 
     outState = state;
     return ok;
+}
+
+static bool IsApplicationFrameWindow(HWND hwnd) {
+    wchar_t className[32] = {};
+    return hwnd && GetClassNameW(hwnd, className, ARRAYSIZE(className)) > 0 &&
+           wcscmp(className, L"ApplicationFrameWindow") == 0;
+}
+
+static bool ShouldRefreshOnContextMenu(HWND hwnd) {
+    HWND root = GetAncestor(hwnd, GA_ROOT);
+    if (!root) {
+        root = hwnd;
+    }
+    return hwnd == root || IsApplicationFrameWindow(root);
 }
 
 static void RefreshMenuState(HWND root, HMENU menu, const wchar_t* source) {
@@ -994,10 +1021,10 @@ static void OnOurCommand(HWND hwnd, WPARAM wParam) {
     static std::mutex debounceMutex;
     static HWND lastHwnd = nullptr;
     static UINT lastCmd = 0;
-    static DWORD lastTick = 0;
+    static ULONGLONG lastTick = 0;
     {
         std::lock_guard<std::mutex> lock(debounceMutex);
-        DWORD now = GetTickCount();
+        ULONGLONG now = GetTickCount64();
         if (hwnd == lastHwnd && cmd == lastCmd && now - lastTick < 300) {
             return;
         }
@@ -1071,7 +1098,11 @@ static LRESULT CALLBACK CallWndProcHook(int nCode,
                     break;
 
                 case WM_CONTEXTMENU:
-                    RefreshPreparedSystemMenu(cwp->hwnd, L"WM_CONTEXTMENU");
+                    if (ShouldRefreshOnContextMenu(cwp->hwnd)) {
+                        RefreshPreparedSystemMenu(cwp->hwnd, L"WM_CONTEXTMENU");
+                    } else {
+                        PrepareWindow(GetAncestor(cwp->hwnd, GA_ROOT));
+                    }
                     break;
 
                 case WM_NCDESTROY:
@@ -1123,7 +1154,8 @@ static LRESULT CALLBACK GetMessageHook(int nCode,
             } else if (wParam == PM_REMOVE &&
                        (msg->message == WM_NCRBUTTONUP ||
                         msg->message == WM_POPUPSYSTEMMENU_ ||
-                        msg->message == WM_CONTEXTMENU ||
+                        (msg->message == WM_CONTEXTMENU &&
+                         ShouldRefreshOnContextMenu(msg->hwnd)) ||
                         (msg->message == WM_SYSCOMMAND &&
                          ((msg->wParam & 0xFFF0) == SC_KEYMENU ||
                           (msg->wParam & 0xFFF0) == SC_MOUSEMENU)))) {

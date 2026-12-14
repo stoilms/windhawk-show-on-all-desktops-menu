@@ -4,6 +4,10 @@ All notable changes to this mod are documented here, in reverse chronological or
 
 ## Unreleased / Release Candidates (targeting `v0.4`)
 
+### `v0.4-rc8` — 2026-12-14 ([PR #3](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/3))
+- Hardened graceful degradation if a Windows update causes shell COM calls to hang or fail: bounded the worker queue (`kMaxPendingRequests = 4`), added a 5-second timeout backoff (`g_shellBackoffUntil`) so timed-out queries don't repeatedly stall UI threads, and guarded post-toggle menu sync on `g_unloading` and `serviceAvailable`.
+- Reverted `CoWaitForMultipleHandles` back to `WaitForSingleObject` to avoid unnecessary COM/`SendMessage` re-entrancy inside window hooks, scoped child-window `WM_CONTEXTMENU` refreshes to `ApplicationFrameWindow` (avoiding extra queries on client-area right-clicks in normal apps), and switched tick timers to `GetTickCount64()`.
+
 ### `v0.4-rc7` — 2026-12-14 ([PR #3](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/3))
 - Re-queried `IsViewPinned` after `PinAppID` / `UnpinAppID` in `DoPinWorkOnce` so unpinning an app immediately clears the "Show this window" checkmark in UWP menus like Settings instead of leaving a stale pre-unpin `windowPinned` state.
 
