@@ -5,7 +5,7 @@ A [Windhawk](https://windhawk.net/) mod that adds the two Task View virtual desk
 - **Show this window on all desktops**
 - **Show windows from this app on all desktops**
 
-## Features (v0.4-rc8)
+## Features (v0.4)
 
 - **Native Task View behavior:** Items are ticked when active, and clicking a ticked item turns it off again. When the whole app is shown on all desktops, the per-window item is ticked and greyed out because it has no separate effect in that state.
 - **Persistent shell worker:** Runs all shell COM calls on a lazily started background MTA worker thread so app UI threads are never blocked, caches the Explorer COM interfaces, and automatically reconnects if `explorer.exe` restarts.
@@ -39,7 +39,7 @@ See [Changelog](./CHANGELOG.md) for full version history.
 - **OS:** Windows 11 (best-effort support for Windows 10, currently untested)
 - **Architecture:** `x86-64` and `x86`
 - **Target Process:** `*` (all processes, excluding Windhawk's own UI processes and non-window Windows shell hosts: `sihost.exe`, `RuntimeBroker.exe`, `StartMenuExperienceHost.exe`, `ShellExperienceHost.exe`, `SearchHost.exe`, `TextInputHost.exe`)
-- **Tested environment:** Windows 11 26H2 — verified with standard Win32 windows, elevated apps (`cmd.exe` as administrator), Chromium installed apps (`Alt+Space`), Electron-based Bitwarden (`Alt+Space`), `explorer.exe` restart while apps remain open, and Hogwarts Legacy (`Alt+Tab` / `Alt+Enter`).
+- **Tested environment:** Windows 11 26H2 — verified with standard Win32 windows, UWP apps (Settings, Calculator), elevated apps (`cmd.exe` as administrator), Chromium installed apps (`Alt+Space`), Electron-based Bitwarden (`Alt+Space`), `explorer.exe` restart while apps remain open, and Hogwarts Legacy (`Alt+Tab` / `Alt+Enter`).
 
 ## Known Limitations
 
