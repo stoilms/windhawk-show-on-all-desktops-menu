@@ -2,17 +2,12 @@
 
 All notable changes to this mod are documented here, in reverse chronological order.
 
-## Unreleased / Release Candidates (targeting `v0.5`)
+## Released
 
-### `v0.5-rc2` — 2026-12-14 ([PR #4](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/4))
-- Added a **Pre-Release Manual Testing Checklist** section to `README.md` covering core desktop switching, UWP apps (Settings, Calculator), Chromium/Electron, elevated apps, Explorer restart, games, dialog-based apps, cold start, and clean unload.
-
-### `v0.5-rc1` — 2026-12-14 ([PR #4](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/4))
+### `v0.5` — 2026-12-14 ([PR #4](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/4))
 - Moved menu command IDs from `0x7A10`–`0x7A30` to `0x8D10`–`0x8D30` to avoid overlapping `console-quick-paste`'s `0x7000`–`0x7FFF` range (and verified non-overlap with `always-on-top`, `window-resize-lock`, `explorer-name-windows`, and `pwa-tray-center`).
 - Automatically re-inserted our menu items in `RefreshPreparedSystemMenu` if another mod or app resets a window's system menu via `GetSystemMenu(hwnd, TRUE)`.
-- Added a **Compatible & Related Mods** section to `README.md` covering other system-menu and virtual desktop mods.
-
-## Released
+- Added **Compatible & Related Mods** and **Pre-Release Manual Testing Checklist** sections to `README.md`.
 
 ### `v0.4` — 2026-12-14 ([PR #3](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/3))
 - Fixed UWP / `ApplicationFrameHost.exe` apps (such as Settings and Calculator) not displaying ticked/greyed menu states by refreshing the system menu on posted/sent menu-open messages (`WM_NCRBUTTONUP`, `WM_POPUPSYSTEMMENU`, `WM_CONTEXTMENU`, `WM_SYSCOMMAND` `SC_KEYMENU`/`SC_MOUSEMENU`) with a 150 ms per-window query cache, syncing the system menu immediately after each toggle, and re-querying `IsViewPinned` after `PinAppID`/`UnpinAppID`.
