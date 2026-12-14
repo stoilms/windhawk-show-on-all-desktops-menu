@@ -4,6 +4,11 @@ All notable changes to this mod are documented here, in reverse chronological or
 
 ## Released
 
+### `v0.5` — 2026-12-14 ([PR #4](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/4))
+- Moved menu command IDs from `0x7A10`–`0x7A30` to `0x8D10`–`0x8D30` to avoid overlapping `console-quick-paste`'s `0x7000`–`0x7FFF` range (and verified non-overlap with `always-on-top`, `window-resize-lock`, `explorer-name-windows`, and `pwa-tray-center`).
+- Automatically re-inserted our menu items in `RefreshPreparedSystemMenu` if another mod or app resets a window's system menu via `GetSystemMenu(hwnd, TRUE)`.
+- Added **Compatible & Related Mods** and **Pre-Release Manual Testing Checklist** sections to `README.md`.
+
 ### `v0.4` — 2026-12-14 ([PR #3](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/3))
 - Fixed UWP / `ApplicationFrameHost.exe` apps (such as Settings and Calculator) not displaying ticked/greyed menu states by refreshing the system menu on posted/sent menu-open messages (`WM_NCRBUTTONUP`, `WM_POPUPSYSTEMMENU`, `WM_CONTEXTMENU`, `WM_SYSCOMMAND` `SC_KEYMENU`/`SC_MOUSEMENU`) with a 150 ms per-window query cache, syncing the system menu immediately after each toggle, and re-querying `IsViewPinned` after `PinAppID`/`UnpinAppID`.
 - Hardened graceful degradation against shell COM hangs: bounded the persistent worker queue (`kMaxPendingRequests = 4`), added a 5-second timeout backoff (`g_shellBackoffUntil`), guarded post-toggle sync on `g_unloading` and `serviceAvailable`, and switched timers to `GetTickCount64()`.

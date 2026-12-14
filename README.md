@@ -5,7 +5,7 @@ A [Windhawk](https://windhawk.net/) mod that adds the two Task View virtual desk
 - **Show this window on all desktops**
 - **Show windows from this app on all desktops**
 
-## Features (v0.4)
+## Features (v0.5)
 
 - **Native Task View behavior:** Items are ticked when active, and clicking a ticked item turns it off again. When the whole app is shown on all desktops, the per-window item is ticked and greyed out because it has no separate effect in that state.
 - **Persistent shell worker:** Runs all shell COM calls on a lazily started background MTA worker thread so app UI threads are never blocked, caches the Explorer COM interfaces, and automatically reconnects if `explorer.exe` restarts.
@@ -50,12 +50,30 @@ See [Changelog](./CHANGELOG.md) for full version history.
 - **Pre-existing windows:** Windows that already existed when the mod was enabled get the items once activated or right-clicked, which normally happens before opening the menu.
 - **Games & anti-cheat software:** Because the mod targets all processes (`*`), if you play multiplayer games with anti-cheat (or any game that dislikes DLL injection), add the game's executable or folder (e.g. `*\steamapps\*`) to this mod's **Advanced → Custom process exclusion list** (or Windhawk's global exclusion list).
 
+## Compatible & Related Mods
+
+- **Other window-menu mods** (`always-on-top`, `window-resize-lock`, `explorer-name-windows`, `console-quick-paste`, `pwa-tray-center`): This mod uses non-overlapping command IDs (`0x8D10`–`0x8D30`), tags its items with `MENUITEMINFOW::dwItemData` so it never touches or swallows foreign menu commands, and automatically re-inserts its items if another mod or app resets the system menu (`GetSystemMenu(hwnd, TRUE)`).
+- **Virtual desktop mods** (`virtual-desktop-helper`, `secondary-monitor-pin`): Because pin state is queried live from Explorer when opening the menu and before toggling, external pin/unpin changes stay in sync. Note that if you use `secondary-monitor-pin`, manually unpinning a window on a secondary monitor may be re-pinned by that mod when the window moves or regains focus.
+
+## Pre-Release Manual Testing Checklist
+
+Run through these checks before promoting a major/minor release:
+
+- **Core toggle & desktop switching (standard Win32 app):** Open the menu via title-bar right-click, `Alt+Space`, and taskbar `Shift+right-click`. Toggle both **Show this window on all desktops** and **Show windows from this app on all desktops**, verify checkmarks and greyed-out state (window item ticked & greyed while app is pinned), and switch virtual desktops after each toggle to confirm the real state changed.
+- **UWP apps (Settings & Calculator):** Test both **Settings** (extended XAML title bar) and **Calculator** — confirm checkmarks/greyed-out states update immediately (including clearing the window checkmark right after unpinning the app) and verify across virtual desktops.
+- **Chromium & Electron apps:** Test a Chromium installed app and an Electron app (e.g. Bitwarden) via `Alt+Space`.
+- **Elevated apps:** Test an app running as administrator (e.g. elevated `cmd.exe`).
+- **Explorer restart:** Restart `explorer.exe` while an app remains open, then open its window menu and toggle an item (verifies cached COM reconnect).
+- **Games / fullscreen:** Launch a fullscreen/DX12 game (e.g. Hogwarts Legacy) and test `Alt+Tab` / `Alt+Enter` to confirm no crashes or hangs.
+- **Dialog-based apps:** Launch a Win32 dialog utility (e.g. `charmap.exe` or `dxdiag.exe`) after the mod is already enabled and check whether the menu items appear and work.
+- **Cold start after sign-in:** Open a window menu immediately after signing in to verify initial shell query responsiveness and timeout fallback.
+- **Clean unload:** Disable the mod in Windhawk and verify the added items are removed cleanly from already-open windows.
+
 ## Roadmap
 
 ### Pre-Gallery Submission
 - **Screenshots:** Add screenshots to the GitHub `README.md` and the mod's built-in description (`WindhawkModReadme`).
 - **Review previous Windhawk gallery AI reviews:** Inspect automated/AI review feedback on recent `ramensoftware/windhawk-mods` PRs and proactively apply relevant improvements (metadata, code style, safety, readme clarity) before submitting.
-- **Check compatibility with existing Windhawk mods:** Review existing Windhawk mods that modify the window system menu, title bar, or virtual desktops, and handle potential clashes or edge cases.
 - **Final pre-gallery tests:**
   - **Dialog-based app:** Test a Win32 dialog-based utility (e.g. `charmap.exe` or `dxdiag.exe`) launched after the mod is already enabled; if missed, also hook `CreateDialogIndirectParamAorW` and `DialogBoxIndirectParamAorW`.
   - **Cold start after sign-in:** Open a window menu immediately after signing in to verify initial shell query responsiveness and timeout fallback.
