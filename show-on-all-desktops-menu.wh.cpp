@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              show-on-all-desktops-menu
 // @name            Show on All Desktops in Window Menu
-// @description     Adds "Show this window on all desktops" and "Show windows from this app on all desktops" to the window menu (right-click on the title bar or Alt+Space)
-// @version         0.5
+// @description     Adds "Move to" (virtual desktop), "Show this window on all desktops", and "Show windows from this app on all desktops" to the window menu (right-click on the title bar or Alt+Space)
+// @version         0.6
 // @author          stoilms
 // @github          https://github.com/stoilms
 // @twitter         https://x.com/stoilms
@@ -15,27 +15,30 @@
 // @exclude         ShellExperienceHost.exe
 // @exclude         SearchHost.exe
 // @exclude         TextInputHost.exe
-// @compilerOptions -lole32 -luuid
+// @compilerOptions -lole32 -luuid -ladvapi32
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
 /*
 # Show on All Desktops in Window Menu
 
-Adds the two Task View options to the normal window menu, the one you get by right-clicking a window's title bar, pressing Alt+Space, or Shift+right-clicking its taskbar button:
+Adds the Task View virtual desktop options to the normal window menu, the one you get by right-clicking a window's title bar, pressing Alt+Space, or Shift+right-clicking its taskbar button:
 
+- **Move to ▸** (lists your existing virtual desktops so you can move a window to another desktop in one click without opening Task View)
 - **Show this window on all desktops**
 - **Show windows from this app on all desktops**
 
-The items are ticked when the option is on, just like in Task View. Clicking a ticked item turns it off again. When the whole app is shown on all desktops, the window item is ticked and greyed out, because it has no effect on its own in that state.
+The pin items are ticked when the option is on, just like in Task View. Clicking a ticked item turns it off again. When the whole app is shown on all desktops, the window item is ticked and greyed out, because it has no effect on its own in that state.
+
+In the **Move to** submenu, each desktop is shown with its custom name (or `Desktop 1`, `Desktop 2`, etc.). The desktop the window is currently on is ticked and greyed out. **Move to** is greyed out when only one desktop exists or while the window is shown on all desktops.
 
 ## How it works
 
-The mod adds the items to each window's own menu and, when one is clicked, asks the Windows shell to pin or unpin the window or app, the same way Task View does. The items are greyed out when Windows doesn't treat the window as one that can be pinned (for example, windows that don't appear in Task View).
+The mod adds the items to each window's own menu. Pinning uses the Windows shell virtual desktop interfaces (the same way Task View does), and moving a window to another desktop uses the documented `IVirtualDesktopManager` interface together with the desktop list stored by Explorer. The items are greyed out when Windows doesn't treat the window as one that can be moved or pinned (for example, windows that don't appear in Task View).
 
 ## Limitations
 
-- It relies on undocumented Windows virtual desktop interfaces, which Microsoft can change in any update. It was written for Windows 11 (tested on 26H2) and should work on Windows 10 (untested).
+- Pinning relies on undocumented Windows virtual desktop interfaces, which Microsoft can change in any update. Moving a window uses the documented `IVirtualDesktopManager` interface and Explorer's `VirtualDesktops` registry list. It was written for Windows 11 (tested on 26H2) and should work on Windows 10 (untested).
 - Apps that draw their own title bar menu (some Electron apps, for example) don't show the window menu on right-click. Alt+Space usually still works for them.
 - Some elevated or sandboxed apps may still show the items greyed out if Windows blocks communication with the shell (an elevated Command Prompt has been tested to work).
 - Windows that already existed when the mod was turned on get the items once you activate or right-click them, which normally happens before you open the menu.
@@ -43,12 +46,18 @@ The mod adds the items to each window's own menu and, when one is clicked, asks 
 
 ## Settings
 
-You can rename both menu items, for example to match your Windows display language. You can also put `&` before a letter to assign a custom keyboard access key (for example, `Show this &window on all desktops`).
+You can rename the menu items and the fallback prefix for unnamed desktops, for example to match your Windows display language. You can also put `&` before a letter to assign a custom keyboard access key (for example, `Show this &window on all desktops`).
 */
 // ==/WindhawkModReadme==
 
 // ==WindhawkModSettings==
 /*
+- moveToItemText: Move to
+  $name: Move to submenu label
+  $description: Text of the submenu that moves this window to another virtual desktop
+- desktopNamePrefix: Desktop
+  $name: Unnamed desktop prefix
+  $description: Prefix used for desktops that don't have a custom name (e.g. "Desktop" -> "Desktop 1", "Desktop 2")
 - windowItemText: Show this window on all desktops
   $name: Window item label
   $description: Text of the menu item that shows only this window on all desktops
@@ -64,6 +73,7 @@ You can rename both menu items, for example to match your Windows display langua
 
 #include <atomic>
 #include <condition_variable>
+#include <cstring>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -71,6 +81,7 @@ You can rename both menu items, for example to match your Windows display langua
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <vector>
 
 // ---------------------------------------------------------------------------
 // Menu item IDs. System menu command IDs must be multiples of 16 and below
@@ -83,6 +94,9 @@ You can rename both menu items, for example to match your Windows display langua
 constexpr UINT ID_PIN_WINDOW = 0x8D10;
 constexpr UINT ID_PIN_APP = 0x8D20;
 constexpr UINT ID_SEPARATOR = 0x8D30;
+constexpr UINT ID_MOVE_TO_SUBMENU = 0x8D40;
+constexpr UINT ID_MOVE_DESKTOP_BASE = 0x8D50;
+constexpr UINT kMaxMoveDesktops = 32;  // 0x8D50..0x8F40 in steps of 0x10
 
 // Tag stored in MENUITEMINFOW::dwItemData so we can tell our items apart from
 // any app's own items that happen to pick the same command IDs.
@@ -155,6 +169,27 @@ struct IVirtualDesktopPinnedApps_ : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE UnpinView(IApplicationView_* view) = 0;
 };
 
+// Documented Windows Virtual Desktop Manager interface (shobjidl.h).
+// Runs in-proc (ThreadingModel=Both) and moves windows owned by this process
+// without relying on build-specific internal COM IIDs.
+const CLSID CLSID_VirtualDesktopManager_ = {
+    0xAA509086, 0x5CA9, 0x4C25, {0x8F, 0x95, 0x58, 0x9D, 0x3C, 0x07, 0xB4, 0x8A}};
+
+const IID IID_IVirtualDesktopManager_ = {
+    0xA5CD92FF, 0x29BE, 0x454C, {0x8D, 0x04, 0xD8, 0x28, 0x79, 0xFB, 0x3F, 0x1B}};
+
+struct IVirtualDesktopManager_ : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE IsWindowOnCurrentVirtualDesktop(
+        HWND topLevelWindow,
+        BOOL* onCurrentDesktop) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetWindowDesktopId(
+        HWND topLevelWindow,
+        GUID* desktopId) = 0;
+    virtual HRESULT STDMETHODCALLTYPE MoveWindowToDesktop(
+        HWND topLevelWindow,
+        REFGUID desktopId) = 0;
+};
+
 template <typename T>
 static void SafeRelease(T*& p) {
     if (p) {
@@ -171,6 +206,8 @@ static std::atomic<bool> g_unloading{false};
 static std::atomic<int> g_hooksInFlight{0};
 
 static std::mutex g_settingsMutex;
+static std::wstring g_moveToItemText;
+static std::wstring g_desktopNamePrefix;
 static std::wstring g_windowItemText;
 static std::wstring g_appItemText;
 
@@ -186,17 +223,35 @@ static std::unordered_map<DWORD, ThreadHooks> g_threadHooks;
 static std::mutex g_preparedMutex;
 static std::unordered_set<HWND> g_preparedWindows;
 
+// Maps each prepared window to the ordered list of desktop GUIDs currently
+// shown in its "Move to" submenu so clicks always target the exact desktop
+// that was displayed when the menu opened.
+static std::mutex g_desktopListMutex;
+static std::unordered_map<HWND, std::vector<GUID>> g_windowDesktopList;
+
 static UINT g_runFromThreadMsg;
 
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
 
+struct MenuLabels {
+    std::wstring moveToText;
+    std::wstring desktopPrefix;
+    std::wstring windowText;
+    std::wstring appText;
+};
+
 static void LoadSettings() {
+    PCWSTR moveToText = Wh_GetStringSetting(L"moveToItemText");
+    PCWSTR desktopPrefix = Wh_GetStringSetting(L"desktopNamePrefix");
     PCWSTR windowText = Wh_GetStringSetting(L"windowItemText");
     PCWSTR appText = Wh_GetStringSetting(L"appItemText");
 
     std::lock_guard<std::mutex> lock(g_settingsMutex);
+    g_moveToItemText = (moveToText && *moveToText) ? moveToText : L"Move to";
+    g_desktopNamePrefix =
+        (desktopPrefix && *desktopPrefix) ? desktopPrefix : L"Desktop";
     g_windowItemText = (windowText && *windowText)
                            ? windowText
                            : L"Show this window on all desktops";
@@ -204,14 +259,16 @@ static void LoadSettings() {
                         ? appText
                         : L"Show windows from this app on all desktops";
 
+    Wh_FreeStringSetting(moveToText);
+    Wh_FreeStringSetting(desktopPrefix);
     Wh_FreeStringSetting(windowText);
     Wh_FreeStringSetting(appText);
 }
 
-static void GetLabels(std::wstring& windowText, std::wstring& appText) {
+static MenuLabels GetLabels() {
     std::lock_guard<std::mutex> lock(g_settingsMutex);
-    windowText = g_windowItemText;
-    appText = g_appItemText;
+    return {g_moveToItemText, g_desktopNamePrefix, g_windowItemText,
+            g_appItemText};
 }
 
 // ---------------------------------------------------------------------------
@@ -219,7 +276,12 @@ static void GetLabels(std::wstring& windowText, std::wstring& appText) {
 // on the app's UI thread)
 // ---------------------------------------------------------------------------
 
-enum class PinAction { Query, ToggleWindow, ToggleApp };
+enum class PinAction { Query, ToggleWindow, ToggleApp, MoveToDesktop };
+
+struct DesktopInfo {
+    GUID id = GUID_NULL;
+    std::wstring customName;
+};
 
 struct PinState {
     bool serviceAvailable = false;
@@ -227,14 +289,89 @@ struct PinState {
     bool hasAppId = false;
     bool windowPinned = false;
     bool appPinned = false;
+    bool hasWindowDesktop = false;
+    GUID windowDesktopId = GUID_NULL;
+    std::vector<DesktopInfo> desktops;
 };
+
+static std::vector<DesktopInfo> ReadVirtualDesktops() {
+    std::vector<DesktopInfo> result;
+
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops",
+            0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return result;
+    }
+
+    DWORD type = 0;
+    DWORD cb = 0;
+    if (RegQueryValueExW(hKey, L"VirtualDesktopIDs", nullptr, &type, nullptr,
+                         &cb) == ERROR_SUCCESS &&
+        type == REG_BINARY && cb >= sizeof(GUID) && (cb % sizeof(GUID)) == 0) {
+        std::vector<BYTE> buf(cb);
+        if (RegQueryValueExW(hKey, L"VirtualDesktopIDs", nullptr, &type,
+                             buf.data(), &cb) == ERROR_SUCCESS &&
+            type == REG_BINARY && cb >= sizeof(GUID) &&
+            (cb % sizeof(GUID)) == 0) {
+            size_t count = cb / sizeof(GUID);
+            if (count > kMaxMoveDesktops) {
+                count = kMaxMoveDesktops;
+            }
+            result.reserve(count);
+
+            for (size_t i = 0; i < count; i++) {
+                DesktopInfo info;
+                std::memcpy(&info.id, buf.data() + i * sizeof(GUID),
+                            sizeof(GUID));
+
+                wchar_t guidStr[64] = {};
+                if (StringFromGUID2(info.id, guidStr, ARRAYSIZE(guidStr)) > 0) {
+                    std::wstring subPath = L"Desktops\\";
+                    subPath += guidStr;
+                    HKEY hDesktopKey = nullptr;
+                    if (RegOpenKeyExW(hKey, subPath.c_str(), 0, KEY_READ,
+                                      &hDesktopKey) == ERROR_SUCCESS) {
+                        DWORD nameType = 0;
+                        DWORD nameCb = 0;
+                        if (RegQueryValueExW(hDesktopKey, L"Name", nullptr,
+                                             &nameType, nullptr,
+                                             &nameCb) == ERROR_SUCCESS &&
+                            nameType == REG_SZ && nameCb > sizeof(wchar_t)) {
+                            std::wstring name(nameCb / sizeof(wchar_t), L'\0');
+                            if (RegQueryValueExW(
+                                    hDesktopKey, L"Name", nullptr, &nameType,
+                                    reinterpret_cast<BYTE*>(name.data()),
+                                    &nameCb) == ERROR_SUCCESS &&
+                                nameType == REG_SZ) {
+                                while (!name.empty() && name.back() == L'\0') {
+                                    name.pop_back();
+                                }
+                                info.customName = std::move(name);
+                            }
+                        }
+                        RegCloseKey(hDesktopKey);
+                    }
+                }
+
+                result.push_back(std::move(info));
+            }
+        }
+    }
+
+    RegCloseKey(hKey);
+    return result;
+}
 
 struct ShellClient {
     IServiceProvider* serviceProvider = nullptr;
     IApplicationViewCollection_* viewCollection = nullptr;
     IVirtualDesktopPinnedApps_* pinnedApps = nullptr;
+    IVirtualDesktopManager_* desktopManager = nullptr;
 
     void Reset() {
+        SafeRelease(desktopManager);
         SafeRelease(pinnedApps);
         SafeRelease(viewCollection);
         SafeRelease(serviceProvider);
@@ -245,14 +382,16 @@ struct ShellClient {
             return true;
         }
 
-        Reset();
+        SafeRelease(pinnedApps);
+        SafeRelease(viewCollection);
+        SafeRelease(serviceProvider);
 
         HRESULT hr = CoCreateInstance(CLSID_ImmersiveShell, nullptr,
                                       CLSCTX_LOCAL_SERVER, IID_IServiceProvider,
                                       (void**)&serviceProvider);
         if (FAILED(hr) || !serviceProvider) {
             Wh_Log(L"ImmersiveShell unavailable: 0x%08X", (unsigned)hr);
-            Reset();
+            SafeRelease(serviceProvider);
             return false;
         }
 
@@ -262,7 +401,8 @@ struct ShellClient {
         if (FAILED(hr) || !viewCollection) {
             Wh_Log(L"IApplicationViewCollection unavailable: 0x%08X",
                    (unsigned)hr);
-            Reset();
+            SafeRelease(viewCollection);
+            SafeRelease(serviceProvider);
             return false;
         }
 
@@ -272,7 +412,27 @@ struct ShellClient {
         if (FAILED(hr) || !pinnedApps) {
             Wh_Log(L"IVirtualDesktopPinnedApps unavailable: 0x%08X",
                    (unsigned)hr);
-            Reset();
+            SafeRelease(pinnedApps);
+            SafeRelease(viewCollection);
+            SafeRelease(serviceProvider);
+            return false;
+        }
+
+        return true;
+    }
+
+    bool EnsureDesktopManager() {
+        if (desktopManager) {
+            return true;
+        }
+
+        HRESULT hr = CoCreateInstance(CLSID_VirtualDesktopManager_, nullptr,
+                                      CLSCTX_INPROC_SERVER,
+                                      IID_IVirtualDesktopManager_,
+                                      (void**)&desktopManager);
+        if (FAILED(hr) || !desktopManager) {
+            Wh_Log(L"IVirtualDesktopManager unavailable: 0x%08X", (unsigned)hr);
+            SafeRelease(desktopManager);
             return false;
         }
 
@@ -295,106 +455,135 @@ static bool IsRpcDisconnectError(HRESULT hr) {
 static PinState DoPinWorkOnce(ShellClient& client,
                               HWND hwnd,
                               PinAction action,
+                              const GUID& targetDesktopId,
                               bool& rpcDisconnected) {
     PinState state;
     rpcDisconnected = false;
 
+    state.desktops = ReadVirtualDesktops();
+
     IApplicationView_* view = nullptr;
     PWSTR appId = nullptr;
 
-    do {
-        if (!client.EnsureConnected()) {
-            break;
-        }
-
+    if (client.EnsureConnected()) {
         state.serviceAvailable = true;
 
-        HRESULT hr = client.viewCollection->GetViewForHwnd(hwnd, &view);
-        if (FAILED(hr) || !view) {
-            if (IsRpcDisconnectError(hr)) {
-                rpcDisconnected = true;
-            } else {
-                Wh_Log(L"No view for window %p: 0x%08X", hwnd, (unsigned)hr);
+        do {
+            HRESULT hr = client.viewCollection->GetViewForHwnd(hwnd, &view);
+            if (FAILED(hr) || !view) {
+                if (IsRpcDisconnectError(hr)) {
+                    rpcDisconnected = true;
+                } else {
+                    Wh_Log(L"No view for window %p: 0x%08X", hwnd, (unsigned)hr);
+                }
+                break;
             }
-            break;
-        }
 
-        state.hasView = true;
+            state.hasView = true;
 
-        BOOL pinned = FALSE;
-        hr = client.pinnedApps->IsViewPinned(view, &pinned);
-        if (SUCCEEDED(hr)) {
-            state.windowPinned = pinned != FALSE;
-        } else if (IsRpcDisconnectError(hr)) {
-            rpcDisconnected = true;
-            break;
-        }
-
-        hr = view->GetAppUserModelId(&appId);
-        if (SUCCEEDED(hr) && appId && *appId) {
-            state.hasAppId = true;
-            pinned = FALSE;
-            hr = client.pinnedApps->IsAppIdPinned(appId, &pinned);
+            BOOL pinned = FALSE;
+            hr = client.pinnedApps->IsViewPinned(view, &pinned);
             if (SUCCEEDED(hr)) {
-                state.appPinned = pinned != FALSE;
+                state.windowPinned = pinned != FALSE;
             } else if (IsRpcDisconnectError(hr)) {
                 rpcDisconnected = true;
                 break;
             }
-        } else if (IsRpcDisconnectError(hr)) {
-            rpcDisconnected = true;
-            break;
-        }
 
-        switch (action) {
-            case PinAction::Query:
-                break;
-
-            case PinAction::ToggleWindow:
-                hr = state.windowPinned ? client.pinnedApps->UnpinView(view)
-                                        : client.pinnedApps->PinView(view);
-                if (IsRpcDisconnectError(hr)) {
+            hr = view->GetAppUserModelId(&appId);
+            if (SUCCEEDED(hr) && appId && *appId) {
+                state.hasAppId = true;
+                pinned = FALSE;
+                hr = client.pinnedApps->IsAppIdPinned(appId, &pinned);
+                if (SUCCEEDED(hr)) {
+                    state.appPinned = pinned != FALSE;
+                } else if (IsRpcDisconnectError(hr)) {
                     rpcDisconnected = true;
                     break;
                 }
-                Wh_Log(L"%s window %p: 0x%08X",
-                       state.windowPinned ? L"Unpin" : L"Pin", hwnd,
-                       (unsigned)hr);
-                if (SUCCEEDED(hr)) {
-                    state.windowPinned = !state.windowPinned;
-                }
+            } else if (IsRpcDisconnectError(hr)) {
+                rpcDisconnected = true;
                 break;
+            }
 
-            case PinAction::ToggleApp:
-                if (!state.hasAppId) {
-                    Wh_Log(L"No app ID for window %p", hwnd);
+            switch (action) {
+                case PinAction::Query:
+                case PinAction::MoveToDesktop:
                     break;
-                }
-                hr = state.appPinned ? client.pinnedApps->UnpinAppID(appId)
-                                     : client.pinnedApps->PinAppID(appId);
-                if (IsRpcDisconnectError(hr)) {
-                    rpcDisconnected = true;
-                    break;
-                }
-                Wh_Log(L"%s app %s: 0x%08X",
-                       state.appPinned ? L"Unpin" : L"Pin", appId,
-                       (unsigned)hr);
-                if (SUCCEEDED(hr)) {
-                    state.appPinned = !state.appPinned;
-                    // Windows reports IsViewPinned as true while the app is
-                    // pinned; re-query it after toggling app pin so the synced
-                    // window item state reflects the real post-toggle state.
-                    BOOL viewPinned = FALSE;
-                    if (SUCCEEDED(
-                            client.pinnedApps->IsViewPinned(view, &viewPinned))) {
-                        state.windowPinned = viewPinned != FALSE;
-                    } else if (!state.appPinned) {
-                        state.windowPinned = false;
+
+                case PinAction::ToggleWindow:
+                    hr = state.windowPinned ? client.pinnedApps->UnpinView(view)
+                                            : client.pinnedApps->PinView(view);
+                    if (IsRpcDisconnectError(hr)) {
+                        rpcDisconnected = true;
+                        break;
                     }
+                    Wh_Log(L"%s window %p: 0x%08X",
+                           state.windowPinned ? L"Unpin" : L"Pin", hwnd,
+                           (unsigned)hr);
+                    if (SUCCEEDED(hr)) {
+                        state.windowPinned = !state.windowPinned;
+                    }
+                    break;
+
+                case PinAction::ToggleApp:
+                    if (!state.hasAppId) {
+                        Wh_Log(L"No app ID for window %p", hwnd);
+                        break;
+                    }
+                    hr = state.appPinned ? client.pinnedApps->UnpinAppID(appId)
+                                         : client.pinnedApps->PinAppID(appId);
+                    if (IsRpcDisconnectError(hr)) {
+                        rpcDisconnected = true;
+                        break;
+                    }
+                    Wh_Log(L"%s app %s: 0x%08X",
+                           state.appPinned ? L"Unpin" : L"Pin", appId,
+                           (unsigned)hr);
+                    if (SUCCEEDED(hr)) {
+                        state.appPinned = !state.appPinned;
+                        // Windows reports IsViewPinned as true while the app is
+                        // pinned; re-query it after toggling app pin so the
+                        // synced window item state reflects the real
+                        // post-toggle state.
+                        BOOL viewPinned = FALSE;
+                        if (SUCCEEDED(client.pinnedApps->IsViewPinned(
+                                view, &viewPinned))) {
+                            state.windowPinned = viewPinned != FALSE;
+                        } else if (!state.appPinned) {
+                            state.windowPinned = false;
+                        }
+                    }
+                    break;
+            }
+        } while (false);
+    }
+
+    if (!rpcDisconnected && client.EnsureDesktopManager()) {
+        if (action == PinAction::MoveToDesktop) {
+            HRESULT hr =
+                client.desktopManager->MoveWindowToDesktop(hwnd, targetDesktopId);
+            if (IsRpcDisconnectError(hr)) {
+                rpcDisconnected = true;
+            } else {
+                Wh_Log(L"Move window %p to desktop: 0x%08X", hwnd, (unsigned)hr);
+                if (SUCCEEDED(hr)) {
+                    state.hasWindowDesktop = true;
+                    state.windowDesktopId = targetDesktopId;
                 }
-                break;
+            }
+        } else {
+            GUID desktopId = GUID_NULL;
+            HRESULT hr =
+                client.desktopManager->GetWindowDesktopId(hwnd, &desktopId);
+            if (IsRpcDisconnectError(hr)) {
+                rpcDisconnected = true;
+            } else if (SUCCEEDED(hr) && !IsEqualGUID(desktopId, GUID_NULL)) {
+                state.hasWindowDesktop = true;
+                state.windowDesktopId = desktopId;
+            }
         }
-    } while (false);
+    }
 
     if (appId) {
         CoTaskMemFree(appId);
@@ -404,13 +593,18 @@ static PinState DoPinWorkOnce(ShellClient& client,
     return state;
 }
 
-static PinState DoPinWork(ShellClient& client, HWND hwnd, PinAction action) {
+static PinState DoPinWork(ShellClient& client,
+                          HWND hwnd,
+                          PinAction action,
+                          const GUID& targetDesktopId) {
     bool rpcDisconnected = false;
-    PinState state = DoPinWorkOnce(client, hwnd, action, rpcDisconnected);
+    PinState state =
+        DoPinWorkOnce(client, hwnd, action, targetDesktopId, rpcDisconnected);
     if (rpcDisconnected) {
         Wh_Log(L"Shell connection lost, reconnecting");
         client.Reset();
-        state = DoPinWorkOnce(client, hwnd, action, rpcDisconnected);
+        state = DoPinWorkOnce(client, hwnd, action, targetDesktopId,
+                              rpcDisconnected);
     }
     return state;
 }
@@ -418,6 +612,7 @@ static PinState DoPinWork(ShellClient& client, HWND hwnd, PinAction action) {
 struct PinRequest {
     HWND hwnd = nullptr;
     PinAction action = PinAction::Query;
+    GUID targetDesktopId = GUID_NULL;
     PinState result;
     bool completed = false;
     HANDLE done = nullptr;
@@ -470,7 +665,8 @@ static DWORD WINAPI WorkerThreadProc(LPVOID param) {
                     state->queue.pop_front();
                 }
 
-                req->result = DoPinWork(client, req->hwnd, req->action);
+                req->result = DoPinWork(client, req->hwnd, req->action,
+                                        req->targetDesktopId);
                 req->completed = true;
                 if (req->action != PinAction::Query) {
                     SyncSystemMenuAfterToggle(req->hwnd, req->result);
@@ -530,7 +726,8 @@ static void StopPinWorker() {
 static bool RunPinWorker(HWND hwnd,
                          PinAction action,
                          DWORD waitMs,
-                         PinState* out) {
+                         PinState* out,
+                         const GUID& targetDesktopId = GUID_NULL) {
     if (g_unloading) {
         return false;
     }
@@ -544,6 +741,7 @@ static bool RunPinWorker(HWND hwnd,
     auto req = std::make_shared<PinRequest>();
     req->hwnd = hwnd;
     req->action = action;
+    req->targetDesktopId = targetDesktopId;
     if (waitMs > 0) {
         req->done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         if (!req->done) {
@@ -667,6 +865,25 @@ static bool MenuHasOurItem(HMENU menu, UINT id) {
            mii.dwItemData == kMenuItemMarker;
 }
 
+static bool IsMoveDesktopCommand(UINT cmd) {
+    return cmd >= ID_MOVE_DESKTOP_BASE &&
+           cmd < ID_MOVE_DESKTOP_BASE + kMaxMoveDesktops * 0x10 &&
+           (cmd & 0x0F) == 0;
+}
+
+static std::wstring EscapeMenuAccelerators(const std::wstring& text) {
+    std::wstring escaped;
+    escaped.reserve(text.size());
+    for (wchar_t ch : text) {
+        if (ch == L'&') {
+            escaped += L"&&";
+        } else {
+            escaped += ch;
+        }
+    }
+    return escaped;
+}
+
 static void InsertTextItem(HMENU menu, UINT pos, UINT id, const wchar_t* text) {
     MENUITEMINFOW mii = {sizeof(mii)};
     mii.fMask = MIIM_ID | MIIM_STRING | MIIM_FTYPE | MIIM_STATE | MIIM_DATA;
@@ -676,6 +893,31 @@ static void InsertTextItem(HMENU menu, UINT pos, UINT id, const wchar_t* text) {
     mii.dwItemData = kMenuItemMarker;
     mii.dwTypeData = const_cast<LPWSTR>(text);
     InsertMenuItemW(menu, pos, TRUE, &mii);
+}
+
+static bool InsertSubMenuItem(HMENU menu,
+                              UINT pos,
+                              UINT id,
+                              const wchar_t* text) {
+    HMENU subMenu = CreatePopupMenu();
+    if (!subMenu) {
+        return false;
+    }
+
+    MENUITEMINFOW mii = {sizeof(mii)};
+    mii.fMask =
+        MIIM_ID | MIIM_SUBMENU | MIIM_STRING | MIIM_FTYPE | MIIM_STATE | MIIM_DATA;
+    mii.fType = MFT_STRING;
+    mii.fState = MFS_DISABLED;
+    mii.wID = id;
+    mii.hSubMenu = subMenu;
+    mii.dwItemData = kMenuItemMarker;
+    mii.dwTypeData = const_cast<LPWSTR>(text);
+    if (!InsertMenuItemW(menu, pos, TRUE, &mii)) {
+        DestroyMenu(subMenu);
+        return false;
+    }
+    return true;
 }
 
 static void InsertSeparator(HMENU menu, UINT pos) {
@@ -688,6 +930,9 @@ static void InsertSeparator(HMENU menu, UINT pos) {
 }
 
 static void RemoveItems(HMENU menu) {
+    if (MenuHasOurItem(menu, ID_MOVE_TO_SUBMENU)) {
+        DeleteMenu(menu, ID_MOVE_TO_SUBMENU, MF_BYCOMMAND);
+    }
     if (MenuHasOurItem(menu, ID_PIN_WINDOW)) {
         DeleteMenu(menu, ID_PIN_WINDOW, MF_BYCOMMAND);
     }
@@ -699,9 +944,10 @@ static void RemoveItems(HMENU menu) {
     }
 }
 
-// Adds the items just above "Close":
+// Adds the items just above "Close" (matching Task View order):
 //   Restore / Move / Size / Minimise / Maximise
 //   ---------
+//   Move to                        >
 //   Show this window on all desktops
 //   Show windows from this app on all desktops
 //   ---------
@@ -711,21 +957,22 @@ static bool EnsureItems(HMENU menu) {
         return false;
     }
 
-    if (MenuHasOurItem(menu, ID_PIN_WINDOW)) {
+    if (MenuHasOurItem(menu, ID_PIN_WINDOW) &&
+        MenuHasOurItem(menu, ID_MOVE_TO_SUBMENU)) {
         return true;
     }
 
     RemoveItems(menu);  // Clean up any partial leftovers of ours.
 
     // Don't collide with another app or tool using the same command IDs.
-    if (MenuHasCommand(menu, ID_PIN_WINDOW) ||
+    if (MenuHasCommand(menu, ID_MOVE_TO_SUBMENU) ||
+        MenuHasCommand(menu, ID_PIN_WINDOW) ||
         MenuHasCommand(menu, ID_PIN_APP) ||
         MenuHasCommand(menu, ID_SEPARATOR)) {
         return false;
     }
 
-    std::wstring windowText, appText;
-    GetLabels(windowText, appText);
+    MenuLabels labels = GetLabels();
 
     int count = GetMenuItemCount(menu);
     if (count < 0) {
@@ -741,13 +988,23 @@ static bool EnsureItems(HMENU menu) {
     }
 
     if (closePos >= 0) {
-        InsertTextItem(menu, closePos, ID_PIN_WINDOW, windowText.c_str());
-        InsertTextItem(menu, closePos + 1, ID_PIN_APP, appText.c_str());
-        InsertSeparator(menu, closePos + 2);
+        UINT pos = (UINT)closePos;
+        if (InsertSubMenuItem(menu, pos, ID_MOVE_TO_SUBMENU,
+                              labels.moveToText.c_str())) {
+            pos++;
+        }
+        InsertTextItem(menu, pos++, ID_PIN_WINDOW, labels.windowText.c_str());
+        InsertTextItem(menu, pos++, ID_PIN_APP, labels.appText.c_str());
+        InsertSeparator(menu, pos);
     } else {
-        InsertSeparator(menu, count);
-        InsertTextItem(menu, count + 1, ID_PIN_WINDOW, windowText.c_str());
-        InsertTextItem(menu, count + 2, ID_PIN_APP, appText.c_str());
+        UINT pos = (UINT)count;
+        InsertSeparator(menu, pos++);
+        if (InsertSubMenuItem(menu, pos, ID_MOVE_TO_SUBMENU,
+                              labels.moveToText.c_str())) {
+            pos++;
+        }
+        InsertTextItem(menu, pos++, ID_PIN_WINDOW, labels.windowText.c_str());
+        InsertTextItem(menu, pos, ID_PIN_APP, labels.appText.c_str());
     }
 
     return true;
@@ -786,8 +1043,14 @@ static void PrepareWindow(HWND hwnd) {
 }
 
 static void ForgetWindow(HWND hwnd) {
-    std::lock_guard<std::mutex> lock(g_preparedMutex);
-    g_preparedWindows.erase(hwnd);
+    {
+        std::lock_guard<std::mutex> lock(g_preparedMutex);
+        g_preparedWindows.erase(hwnd);
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_desktopListMutex);
+        g_windowDesktopList.erase(hwnd);
+    }
 }
 
 static void SetItemState(HMENU menu,
@@ -803,32 +1066,100 @@ static void SetItemState(HMENU menu,
     SetMenuItemInfoW(menu, id, FALSE, &mii);
 }
 
-static void ApplyPinStateToMenu(HMENU menu,
+static void PopulateMoveToSubMenu(HWND root,
+                                  HMENU menu,
+                                  bool ok,
+                                  const PinState& state,
+                                  const MenuLabels& labels) {
+    MENUITEMINFOW mii = {sizeof(mii)};
+    mii.fMask = MIIM_SUBMENU;
+    if (!GetMenuItemInfoW(menu, ID_MOVE_TO_SUBMENU, FALSE, &mii) ||
+        !mii.hSubMenu) {
+        return;
+    }
+    HMENU subMenu = mii.hSubMenu;
+
+    while (DeleteMenu(subMenu, 0, MF_BYPOSITION)) {
+    }
+
+    bool canMove = ok && state.desktops.size() >= 2 &&
+                   !state.windowPinned && !state.appPinned &&
+                   (state.hasWindowDesktop ||
+                    (state.serviceAvailable && state.hasView));
+
+    SetItemState(menu, ID_MOVE_TO_SUBMENU, labels.moveToText, canMove, false);
+
+    if (!canMove) {
+        std::lock_guard<std::mutex> lock(g_desktopListMutex);
+        g_windowDesktopList.erase(root);
+        return;
+    }
+
+    size_t count = state.desktops.size();
+    if (count > kMaxMoveDesktops) {
+        count = kMaxMoveDesktops;
+    }
+
+    std::vector<GUID> targetGuids;
+    targetGuids.reserve(count);
+
+    for (size_t i = 0; i < count; i++) {
+        const DesktopInfo& d = state.desktops[i];
+        std::wstring label =
+            d.customName.empty()
+                ? (labels.desktopPrefix + L" " + std::to_wstring(i + 1))
+                : EscapeMenuAccelerators(d.customName);
+
+        bool isCurrent =
+            state.hasWindowDesktop && IsEqualGUID(d.id, state.windowDesktopId);
+
+        MENUITEMINFOW item = {sizeof(item)};
+        item.fMask = MIIM_ID | MIIM_STRING | MIIM_FTYPE | MIIM_STATE | MIIM_DATA;
+        item.fType = MFT_STRING;
+        item.fState = isCurrent ? (MFS_DISABLED | MFS_CHECKED)
+                                : (MFS_ENABLED | MFS_UNCHECKED);
+        item.wID = ID_MOVE_DESKTOP_BASE + static_cast<UINT>(i) * 0x10;
+        item.dwItemData = kMenuItemMarker;
+        item.dwTypeData = const_cast<LPWSTR>(label.c_str());
+        InsertMenuItemW(subMenu, static_cast<UINT>(i), TRUE, &item);
+
+        targetGuids.push_back(d.id);
+    }
+
+    std::lock_guard<std::mutex> lock(g_desktopListMutex);
+    g_windowDesktopList[root] = std::move(targetGuids);
+}
+
+static void ApplyPinStateToMenu(HWND root,
+                                HMENU menu,
                                 bool ok,
                                 const PinState& state,
-                                const std::wstring& windowText,
-                                const std::wstring& appText) {
+                                const MenuLabels& labels) {
+    PopulateMoveToSubMenu(root, menu, ok, state, labels);
+
     if (!ok) {
-        // Query timed out (e.g. shell busy); leave items clickable and unticked
-        // since clicking re-queries before toggling.
-        SetItemState(menu, ID_PIN_WINDOW, windowText, true, false);
-        SetItemState(menu, ID_PIN_APP, appText, true, false);
+        // Query timed out (e.g. shell busy); leave pin items clickable and
+        // unticked since clicking re-queries before toggling.
+        SetItemState(menu, ID_PIN_WINDOW, labels.windowText, true, false);
+        SetItemState(menu, ID_PIN_APP, labels.appText, true, false);
         return;
     }
 
     if (!state.serviceAvailable || !state.hasView) {
-        SetItemState(menu, ID_PIN_WINDOW, windowText, false, false);
-        SetItemState(menu, ID_PIN_APP, appText, false, false);
+        SetItemState(menu, ID_PIN_WINDOW, labels.windowText, false, false);
+        SetItemState(menu, ID_PIN_APP, labels.appText, false, false);
         return;
     }
 
-    SetItemState(menu, ID_PIN_WINDOW, windowText, !state.appPinned,
+    SetItemState(menu, ID_PIN_WINDOW, labels.windowText, !state.appPinned,
                  state.windowPinned || state.appPinned);
-    SetItemState(menu, ID_PIN_APP, appText, state.hasAppId, state.appPinned);
+    SetItemState(menu, ID_PIN_APP, labels.appText, state.hasAppId,
+                 state.appPinned);
 }
 
 static void SyncSystemMenuAfterToggle(HWND root, const PinState& state) {
-    if (g_unloading || !root || !IsWindow(root) || !state.serviceAvailable) {
+    if (g_unloading || !root || !IsWindow(root) ||
+        (!state.serviceAvailable && !state.hasWindowDesktop)) {
         return;
     }
 
@@ -840,7 +1171,8 @@ static void SyncSystemMenuAfterToggle(HWND root, const PinState& state) {
     }
 
     HMENU menu = GetSystemMenu(root, FALSE);
-    if (!MenuHasOurItem(menu, ID_PIN_WINDOW)) {
+    if (!MenuHasOurItem(menu, ID_PIN_WINDOW) ||
+        !MenuHasOurItem(menu, ID_MOVE_TO_SUBMENU)) {
         // Re-insert if another mod or the app reset the system menu via
         // GetSystemMenu(hwnd, TRUE).
         if (!IsEligibleWindow(root) || !EnsureItems(menu)) {
@@ -848,9 +1180,8 @@ static void SyncSystemMenuAfterToggle(HWND root, const PinState& state) {
         }
     }
 
-    std::wstring windowText, appText;
-    GetLabels(windowText, appText);
-    ApplyPinStateToMenu(menu, true, state, windowText, appText);
+    MenuLabels labels = GetLabels();
+    ApplyPinStateToMenu(root, menu, true, state, labels);
 }
 
 struct CachedPinQuery {
@@ -927,14 +1258,14 @@ static void RefreshMenuState(HWND root, HMENU menu, const wchar_t* source) {
     bool ok = QueryPinStateCached(root, state);
 
     Wh_Log(L"RefreshMenu(%s) hwnd=%p menu=%p ok=%d svc=%d view=%d "
-           L"appId=%d winPin=%d appPin=%d",
+           L"appId=%d winPin=%d appPin=%d desktops=%u hasDesk=%d",
            source, root, menu, (int)ok, (int)state.serviceAvailable,
            (int)state.hasView, (int)state.hasAppId, (int)state.windowPinned,
-           (int)state.appPinned);
+           (int)state.appPinned, (unsigned)state.desktops.size(),
+           (int)state.hasWindowDesktop);
 
-    std::wstring windowText, appText;
-    GetLabels(windowText, appText);
-    ApplyPinStateToMenu(menu, ok, state, windowText, appText);
+    MenuLabels labels = GetLabels();
+    ApplyPinStateToMenu(root, menu, ok, state, labels);
 }
 
 static void RefreshPreparedSystemMenu(HWND hwnd, const wchar_t* source) {
@@ -953,7 +1284,8 @@ static void RefreshPreparedSystemMenu(HWND hwnd, const wchar_t* source) {
     }
 
     HMENU menu = GetSystemMenu(root, FALSE);
-    if (!MenuHasOurItem(menu, ID_PIN_WINDOW)) {
+    if (!MenuHasOurItem(menu, ID_PIN_WINDOW) ||
+        !MenuHasOurItem(menu, ID_MOVE_TO_SUBMENU)) {
         // Re-insert if another mod or the app reset the system menu via
         // GetSystemMenu(hwnd, TRUE).
         if (!IsEligibleWindow(root) || !EnsureItems(menu)) {
@@ -1004,7 +1336,8 @@ static void OnInitMenuPopup(HWND hwnd, HMENU menu, bool isSystemMenu) {
 
 static bool IsOurMenuCommand(HWND hwnd, WPARAM wParam) {
     UINT cmd = (UINT)(wParam & 0xFFF0);
-    if (cmd != ID_PIN_WINDOW && cmd != ID_PIN_APP) {
+    if (cmd != ID_PIN_WINDOW && cmd != ID_PIN_APP &&
+        !IsMoveDesktopCommand(cmd)) {
         return false;
     }
 
@@ -1021,7 +1354,20 @@ static bool IsOurMenuCommand(HWND hwnd, WPARAM wParam) {
     }
 
     HMENU menu = GetSystemMenu(root, FALSE);
-    return MenuHasOurItem(menu, cmd);
+    if (MenuHasOurItem(menu, cmd)) {
+        return true;
+    }
+
+    // Also handle apps that clone the system menu before WM_INITMENUPOPUP so
+    // the submenu items were populated on the clone rather than privateMenu.
+    if (IsMoveDesktopCommand(cmd) && MenuHasOurItem(menu, ID_MOVE_TO_SUBMENU)) {
+        UINT idx = (cmd - ID_MOVE_DESKTOP_BASE) / 0x10;
+        std::lock_guard<std::mutex> lock(g_desktopListMutex);
+        auto it = g_windowDesktopList.find(root);
+        return it != g_windowDesktopList.end() && idx < it->second.size();
+    }
+
+    return false;
 }
 
 static void OnOurCommand(HWND hwnd, WPARAM wParam) {
@@ -1050,6 +1396,25 @@ static void OnOurCommand(HWND hwnd, WPARAM wParam) {
     }
 
     InvalidateQueryCache(root);
+
+    if (IsMoveDesktopCommand(cmd)) {
+        UINT idx = (cmd - ID_MOVE_DESKTOP_BASE) / 0x10;
+        GUID targetDesktopId = GUID_NULL;
+        bool found = false;
+        {
+            std::lock_guard<std::mutex> lock(g_desktopListMutex);
+            auto it = g_windowDesktopList.find(root);
+            if (it != g_windowDesktopList.end() && idx < it->second.size()) {
+                targetDesktopId = it->second[idx];
+                found = true;
+            }
+        }
+        if (found) {
+            RunPinWorker(root, PinAction::MoveToDesktop, 0, nullptr,
+                         targetDesktopId);
+        }
+        return;
+    }
 
     RunPinWorker(root,
                  cmd == ID_PIN_WINDOW ? PinAction::ToggleWindow
@@ -1411,6 +1776,10 @@ void Wh_ModUninit() {
     StopPinWorker();
 
     // Take the items out of every menu we changed.
+    {
+        std::lock_guard<std::mutex> lock(g_desktopListMutex);
+        g_windowDesktopList.clear();
+    }
     std::unordered_set<HWND> windows;
     {
         std::lock_guard<std::mutex> lock(g_preparedMutex);
