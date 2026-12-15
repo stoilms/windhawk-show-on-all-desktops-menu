@@ -6,7 +6,7 @@ A [Windhawk](https://windhawk.net/) mod that adds the Task View virtual desktop 
 - **Show this window on all desktops**
 - **Show windows from this app on all desktops**
 
-## Features (v0.6-rc1)
+## Features (v0.6)
 
 - **One-click Move to desktop:** Adds a **Move to ▸** submenu listing each existing virtual desktop by its custom name (or `Desktop 1`, `Desktop 2`, etc.). The window's current desktop is ticked and greyed out, and **Move to** is greyed out when only one desktop exists or while the window is pinned to all desktops. Uses the documented `IVirtualDesktopManager` API and Explorer's `VirtualDesktops` registry list so it doesn't depend on build-specific internal desktop GUIDs.
 - **Native Task View behavior:** Pin items are ticked when active, and clicking a ticked item turns it off again. When the whole app is shown on all desktops, the per-window item is ticked and greyed out because it has no separate effect in that state.

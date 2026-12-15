@@ -2,15 +2,13 @@
 
 All notable changes to this mod are documented here, in reverse chronological order.
 
-## Unreleased / Release Candidates (targeting `v0.6`)
+## Released
 
-### `v0.6-rc1` — 2026-12-15
+### `v0.6` — 2026-12-15 ([PR #5](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/5))
 - Added a **Move to ▸** submenu to the window system menu (above **Show this window on all desktops**, matching Task View order) listing all existing virtual desktops so any window can be moved to another desktop directly from its window menu without switching desktops.
 - Populated desktop names from `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops` (escaping `&` in custom names and falling back to `<prefix> N`), ticked and disabled the window's current desktop via the documented `IVirtualDesktopManager::GetWindowDesktopId`, and moved windows in-process via `IVirtualDesktopManager::MoveWindowToDesktop` (avoiding build-specific undocumented `IVirtualDesktopManagerInternal` IIDs).
 - Disabled **Move to** when only one desktop exists, when the window is pinned to all desktops (by window or app), or when the window is not a Task View window.
 - Added customizable settings for the **Move to submenu label** (`moveToItemText`) and **Unnamed desktop prefix** (`desktopNamePrefix`).
-
-## Released
 
 ### `v0.5` — 2026-12-14 ([PR #4](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/4))
 - Moved menu command IDs from `0x7A10`–`0x7A30` to `0x8D10`–`0x8D30` to avoid overlapping `console-quick-paste`'s `0x7000`–`0x7FFF` range (and verified non-overlap with `always-on-top`, `window-resize-lock`, `explorer-name-windows`, and `pwa-tray-center`).
