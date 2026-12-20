@@ -2,6 +2,13 @@
 
 All notable changes to this mod are documented here, in reverse chronological order.
 
+## Unreleased / Release Candidates (targeting `v0.7`)
+
+### `v0.7-rc1` — 2026-12-20
+- Added a **Move to and follow ▸** submenu below **Move to ▸** with the same desktop list; it moves the window and then switches to the target desktop with the window focused.
+- Implemented the follow step by waiting (up to ~200 ms) for `IVirtualDesktopManager::GetWindowDesktopId` to report the target desktop, then calling `IApplicationView::SwitchTo` (as the taskbar does), with a `SetForegroundWindow` fallback.
+- Added the **Move to and follow submenu label** (`moveFollowItemText`) setting and new command IDs `0x8F50` (submenu) and `0x8F60`–`0x9150` (desktop items).
+
 ## Released
 
 ### `v0.6` — 2026-12-15 ([PR #5](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/5))
