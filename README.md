@@ -7,10 +7,10 @@ A [Windhawk](https://windhawk.net/) mod that adds the Task View virtual desktop 
 - **Show this window on all desktops**
 - **Show windows from this app on all desktops**
 
-## Features (v0.7-rc1)
+## Features (v0.7-rc2)
 
 - **One-click Move to desktop:** Adds a **Move to ▸** submenu listing each existing virtual desktop by its custom name (or `Desktop 1`, `Desktop 2`, etc.). The window's current desktop is ticked and greyed out, and **Move to** is greyed out when only one desktop exists or while the window is pinned to all desktops. Uses the documented `IVirtualDesktopManager` API and Explorer's `VirtualDesktops` registry list so it doesn't depend on build-specific internal desktop GUIDs.
-- **Move to and follow:** A second **Move to and follow ▸** submenu with the same desktop list that moves the window and then switches to its new desktop with the window focused, by asking the shell to switch to the window's application view (like clicking its taskbar button), with a `SetForegroundWindow` fallback.
+- **Move to and follow:** A second **Move to and follow ▸** submenu with the same desktop list that moves the window and then switches to its new desktop with the window focused. Switching desktops has no public API, so it uses the undocumented `IVirtualDesktopManagerInternal::SwitchDesktop`, safely probing the known interface IDs for Windows 10, Windows 11 23H2, and Windows 11 24H2+ (on an unrecognised build the window is still moved, but the desktop doesn't switch).
 - **Native Task View behavior:** Pin items are ticked when active, and clicking a ticked item turns it off again. When the whole app is shown on all desktops, the per-window item is ticked and greyed out because it has no separate effect in that state.
 - **Persistent shell worker:** Runs all shell COM calls on a lazily started background MTA worker thread so app UI threads are never blocked, caches the Explorer COM interfaces, and automatically reconnects if `explorer.exe` restarts.
 - **Graceful timeout fallback:** If a shell state query times out (e.g. while Explorer is busy), the pin items stay clickable and unticked rather than greyed out, and clicking re-queries the real state before toggling.
@@ -50,7 +50,7 @@ See [Changelog](./CHANGELOG.md) for full version history.
 
 ## Known Limitations
 
-- **Undocumented Windows interfaces:** Pinning relies on undocumented Windows virtual desktop shell interfaces (`ImmersiveShell`, `IApplicationViewCollection`, `IVirtualDesktopPinnedApps`), which Microsoft can change in any Windows update. Moving a window uses the documented `IVirtualDesktopManager` interface together with Explorer's `VirtualDesktops` registry list.
+- **Undocumented Windows interfaces:** Pinning relies on undocumented Windows virtual desktop shell interfaces (`ImmersiveShell`, `IApplicationViewCollection`, `IVirtualDesktopPinnedApps`), which Microsoft can change in any Windows update. Moving a window uses the documented `IVirtualDesktopManager` interface together with Explorer's `VirtualDesktops` registry list. The desktop switch in **Move to and follow** uses the undocumented `IVirtualDesktopManagerInternal`, whose interface ID changes between Windows releases; the mod only calls it when it recognises the interface ID.
 - **Custom title bar menus:** Apps that draw their own title bar menu (for example, some Electron apps) don't show the standard window menu on title-bar right-click. `Alt+Space` usually still opens it.
 - **Elevated or sandboxed apps:** Some elevated or sandboxed apps may show the items greyed out if Windows restricts shell COM communication (an elevated Command Prompt has been tested to work).
 - **Windhawk UI:** Windhawk intentionally does not inject `@include *` mods into its own processes, so Windhawk's own window menu is unaffected.

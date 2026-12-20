@@ -2,7 +2,7 @@
 // @id              show-on-all-desktops-menu
 // @name            Show on All Desktops in Window Menu
 // @description     Adds "Move to" and "Move to and follow" (virtual desktop), "Show this window on all desktops", and "Show windows from this app on all desktops" to the window menu (right-click on the title bar or Alt+Space)
-// @version         0.7-rc1
+// @version         0.7-rc2
 // @author          stoilms
 // @github          https://github.com/stoilms
 // @twitter         https://x.com/stoilms
@@ -35,11 +35,11 @@ In the **Move to** and **Move to and follow** submenus, each desktop is shown wi
 
 ## How it works
 
-The mod adds the items to each window's own menu. Pinning uses the Windows shell virtual desktop interfaces (the same way Task View does), and moving a window to another desktop uses the documented `IVirtualDesktopManager` interface together with the desktop list stored by Explorer. **Move to and follow** then asks the shell to switch to the moved window (the same way clicking its taskbar button does), which brings you to its new desktop. The items are greyed out when Windows doesn't treat the window as one that can be moved or pinned (for example, windows that don't appear in Task View).
+The mod adds the items to each window's own menu. Pinning uses the Windows shell virtual desktop interfaces (the same way Task View does), and moving a window to another desktop uses the documented `IVirtualDesktopManager` interface together with the desktop list stored by Explorer. **Move to and follow** then switches to the window's new desktop and focuses the window. Switching desktops has no public API, so this one step uses an undocumented internal shell interface (matched safely per Windows version). The items are greyed out when Windows doesn't treat the window as one that can be moved or pinned (for example, windows that don't appear in Task View).
 
 ## Limitations
 
-- Pinning relies on undocumented Windows virtual desktop interfaces, which Microsoft can change in any update. Moving a window uses the documented `IVirtualDesktopManager` interface and Explorer's `VirtualDesktops` registry list. It was written for Windows 11 (tested on 26H2) and should work on Windows 10 (untested).
+- Pinning relies on undocumented Windows virtual desktop interfaces, which Microsoft can change in any update. Moving a window uses the documented `IVirtualDesktopManager` interface and Explorer's `VirtualDesktops` registry list. The desktop switch in **Move to and follow** uses the undocumented internal desktop manager, which is detected per Windows version (Windows 10, Windows 11 23H2, and Windows 11 24H2 and later); on an unrecognised build the window is still moved but the desktop doesn't switch. It was written for Windows 11 (tested on 26H2) and should work on Windows 10 (untested).
 - Apps that draw their own title bar menu (some Electron apps, for example) don't show the window menu on right-click. Alt+Space usually still works for them.
 - Some elevated or sandboxed apps may still show the items greyed out if Windows blocks communication with the shell (an elevated Command Prompt has been tested to work).
 - Windows that already existed when the mod was turned on get the items once you activate or right-click them, which normally happens before you open the menu.
@@ -194,6 +194,66 @@ struct IVirtualDesktopManager_ : public IUnknown {
     virtual HRESULT STDMETHODCALLTYPE MoveWindowToDesktop(
         HWND topLevelWindow,
         REFGUID desktopId) = 0;
+};
+
+// Undocumented internal virtual desktop manager, used only to switch the
+// current desktop for "Move to and follow" (there is no public API for that).
+// Its IIDs change between Windows releases, so each known IID is probed with
+// QueryService, which fails safely (E_NOINTERFACE) on unknown builds instead
+// of calling into a mismatched vtable. Only methods whose order is identical
+// across all listed versions are used (GetDesktops and SwitchDesktop).
+const GUID CLSID_VirtualDesktopManagerInternal = {
+    0xC5E0CDCA, 0x7B6E, 0x41B2, {0x9F, 0xC4, 0xD9, 0x39, 0x75, 0xCC, 0x46, 0x7B}};
+
+// IObjectArray (objectarray.h), declared locally.
+struct IObjectArray_ : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetCount(UINT* count) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetAt(UINT index,
+                                            REFIID riid,
+                                            void** ppv) = 0;
+};
+
+struct IVirtualDesktop_ : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE vt_IsViewVisible(IUnknown*, BOOL*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetID(GUID* id) = 0;
+    // (more methods follow on Windows 11, unused)
+};
+
+struct IVirtualDesktopManagerInternal_ : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE vt_GetCount(UINT*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE vt_MoveViewToDesktop(IUnknown*,
+                                                           IUnknown*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE vt_CanViewMoveDesktops(IUnknown*,
+                                                             BOOL*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE vt_GetCurrentDesktop(IUnknown**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDesktops(IObjectArray_** desktops) = 0;
+    virtual HRESULT STDMETHODCALLTYPE vt_GetAdjacentDesktop(IUnknown*,
+                                                            int,
+                                                            IUnknown**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SwitchDesktop(
+        IVirtualDesktop_* desktop) = 0;
+    // (more methods follow, differing between versions, unused)
+};
+
+struct VirtualDesktopInternalVersion {
+    const wchar_t* name;
+    IID managerIid;
+    IID desktopIid;
+};
+
+static const VirtualDesktopInternalVersion kVirtualDesktopInternalVersions[] = {
+    // Windows 11 24H2 / 25H2 / 26H2 (builds 26100+).
+    {L"Windows 11 24H2+",
+     {0x53F5CA0B, 0x158F, 0x4124, {0x90, 0x0C, 0x05, 0x71, 0x58, 0x06, 0x0B, 0x27}},
+     {0x3F07F4BE, 0xB107, 0x441A, {0xAF, 0x0F, 0x39, 0xD8, 0x25, 0x29, 0x07, 0x2C}}},
+    // Windows 11 22H2 / 23H2 (builds 22621.2215+ / 22631).
+    {L"Windows 11 23H2",
+     {0xA3175F2D, 0x239C, 0x4BD2, {0x8A, 0xA0, 0xEE, 0xBA, 0x8B, 0x0B, 0x13, 0x8E}},
+     {0x3F07F4BE, 0xB107, 0x441A, {0xAF, 0x0F, 0x39, 0xD8, 0x25, 0x29, 0x07, 0x2C}}},
+    // Windows 10 (builds 10240..19045).
+    {L"Windows 10",
+     {0xF31574D6, 0xB682, 0x4CDC, {0xBD, 0x56, 0x18, 0x27, 0x86, 0x0A, 0xBE, 0xC6}},
+     {0xFF72FFDD, 0xBE7E, 0x43FC, {0x9C, 0x03, 0xAD, 0x81, 0x68, 0x1E, 0x88, 0xE4}}},
 };
 
 template <typename T>
@@ -393,8 +453,13 @@ struct ShellClient {
     IApplicationViewCollection_* viewCollection = nullptr;
     IVirtualDesktopPinnedApps_* pinnedApps = nullptr;
     IVirtualDesktopManager_* desktopManager = nullptr;
+    IVirtualDesktopManagerInternal_* desktopInternal = nullptr;
+    IID desktopInternalDesktopIid = {};
+    bool desktopInternalProbed = false;
 
     void Reset() {
+        SafeRelease(desktopInternal);
+        desktopInternalProbed = false;
         SafeRelease(desktopManager);
         SafeRelease(pinnedApps);
         SafeRelease(viewCollection);
@@ -463,6 +528,33 @@ struct ShellClient {
         return true;
     }
 
+    // Requires EnsureConnected(). Probes the known internal manager IIDs once
+    // per shell connection.
+    bool EnsureDesktopInternal() {
+        if (desktopInternal) {
+            return true;
+        }
+        if (desktopInternalProbed || !serviceProvider) {
+            return false;
+        }
+        desktopInternalProbed = true;
+
+        for (const auto& version : kVirtualDesktopInternalVersions) {
+            HRESULT hr = serviceProvider->QueryService(
+                CLSID_VirtualDesktopManagerInternal, version.managerIid,
+                (void**)&desktopInternal);
+            if (SUCCEEDED(hr) && desktopInternal) {
+                desktopInternalDesktopIid = version.desktopIid;
+                Wh_Log(L"IVirtualDesktopManagerInternal: %s", version.name);
+                return true;
+            }
+            desktopInternal = nullptr;
+        }
+
+        Wh_Log(L"IVirtualDesktopManagerInternal unavailable on this build");
+        return false;
+    }
+
     ~ShellClient() { Reset(); }
 };
 
@@ -476,11 +568,47 @@ static bool IsRpcDisconnectError(HRESULT hr) {
            hr == HRESULT_FROM_WIN32(RPC_S_CALL_FAILED_DNE);
 }
 
-// Switches to the desktop a window was just moved to and focuses it, by asking
-// the shell to switch to the window's application view (what the taskbar does
-// when you click a button for a window on another desktop). Falls back to
-// SetForegroundWindow, which also makes Windows switch to the window's desktop
-// (this process is the foreground process since the user just used its menu).
+// Switches the current virtual desktop to the given one via the internal
+// desktop manager.
+static HRESULT SwitchToDesktop(ShellClient& client, const GUID& desktopId) {
+    if (!client.EnsureConnected() || !client.EnsureDesktopInternal()) {
+        return E_NOINTERFACE;
+    }
+
+    IObjectArray_* desktops = nullptr;
+    HRESULT hr = client.desktopInternal->GetDesktops(&desktops);
+    if (FAILED(hr) || !desktops) {
+        return FAILED(hr) ? hr : E_FAIL;
+    }
+
+    UINT count = 0;
+    hr = desktops->GetCount(&count);
+    HRESULT result = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    for (UINT i = 0; SUCCEEDED(hr) && i < count; i++) {
+        IVirtualDesktop_* desktop = nullptr;
+        if (FAILED(desktops->GetAt(i, client.desktopInternalDesktopIid,
+                                   (void**)&desktop)) ||
+            !desktop) {
+            continue;
+        }
+        GUID id = GUID_NULL;
+        bool match = SUCCEEDED(desktop->GetID(&id)) && IsEqualGUID(id, desktopId);
+        if (match) {
+            result = client.desktopInternal->SwitchDesktop(desktop);
+        }
+        desktop->Release();
+        if (match) {
+            break;
+        }
+    }
+
+    desktops->Release();
+    return result;
+}
+
+// Switches to the desktop a window was just moved to and focuses the window.
+// IApplicationView::SwitchTo alone doesn't change the current desktop, so
+// the desktop is switched first via the internal desktop manager.
 static void FollowWindowToDesktop(ShellClient& client,
                                   HWND hwnd,
                                   IApplicationView_* view,
@@ -496,16 +624,18 @@ static void FollowWindowToDesktop(ShellClient& client,
         Sleep(10);
     }
 
-    if (view) {
-        HRESULT hr = view->vt_SwitchTo();
-        Wh_Log(L"Switch to window %p: 0x%08X", hwnd, (unsigned)hr);
-        if (SUCCEEDED(hr)) {
-            return;
-        }
-    }
+    HRESULT hr = SwitchToDesktop(client, targetDesktopId);
+    Wh_Log(L"Switch to desktop for window %p: 0x%08X", hwnd, (unsigned)hr);
 
-    BOOL ok = SetForegroundWindow(hwnd);
-    Wh_Log(L"SetForegroundWindow fallback for window %p: %d", hwnd, (int)ok);
+    // Focus the moved window on its new desktop.
+    if (view) {
+        hr = view->vt_SwitchTo();
+        Wh_Log(L"Switch to window %p: 0x%08X", hwnd, (unsigned)hr);
+    }
+    if (GetForegroundWindow() != hwnd) {
+        BOOL ok = SetForegroundWindow(hwnd);
+        Wh_Log(L"SetForegroundWindow for window %p: %d", hwnd, (int)ok);
+    }
 }
 
 static PinState DoPinWorkOnce(ShellClient& client,
