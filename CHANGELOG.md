@@ -2,6 +2,21 @@
 
 All notable changes to this mod are documented here, in reverse chronological order.
 
+## Unreleased / Release Candidates (targeting `v0.7`)
+
+### `v0.7-rc3` — 2026-12-20 ([PR #6](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/6))
+- **Move to and follow** now switches desktops with the same slide animation as `Ctrl+Win+Left/Right` on Windows 11, via `IVirtualDesktopManagerInternal::SwitchDesktopWithAnimation` (method index 19 on 24H2+, 18 on 23H2), falling back to the instant `SwitchDesktop` if it fails or on Windows 10.
+- Added the **Animate desktop switch** (`animateDesktopSwitch`, default on) setting to choose between the slide animation and an instant switch.
+
+### `v0.7-rc2` — 2026-12-20 ([PR #6](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/6))
+- Fixed **Move to and follow** not switching desktops: `IApplicationView::SwitchTo` returns success but doesn't change the current desktop. The current desktop is now switched with `IVirtualDesktopManagerInternal::SwitchDesktop` (matching the target by `IVirtualDesktop::GetID` from `GetDesktops`), and the window is then focused with `IApplicationView::SwitchTo` and, if needed, `SetForegroundWindow`.
+- Probed the known internal manager interface IDs (Windows 11 24H2+ `53F5CA0B`, Windows 11 23H2 `A3175F2D`, Windows 10 `F31574D6`) with `QueryService` so unknown builds fail safely (window still moves, desktop doesn't switch) instead of calling a mismatched vtable.
+
+### `v0.7-rc1` — 2026-12-20 ([PR #6](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/6))
+- Added a **Move to and follow ▸** submenu below **Move to ▸** with the same desktop list; it moves the window and then switches to the target desktop with the window focused.
+- Implemented the follow step by waiting (up to ~200 ms) for `IVirtualDesktopManager::GetWindowDesktopId` to report the target desktop, then calling `IApplicationView::SwitchTo` (as the taskbar does), with a `SetForegroundWindow` fallback.
+- Added the **Move to and follow submenu label** (`moveFollowItemText`) setting and new command IDs `0x8F50` (submenu) and `0x8F60`–`0x9150` (desktop items).
+
 ## Released
 
 ### `v0.6` — 2026-12-15 ([PR #5](https://github.com/stoilms/windhawk-show-on-all-desktops-menu/pull/5))

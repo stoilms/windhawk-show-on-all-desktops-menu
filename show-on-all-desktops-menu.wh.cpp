@@ -1,8 +1,8 @@
 // ==WindhawkMod==
 // @id              show-on-all-desktops-menu
 // @name            Show on All Desktops in Window Menu
-// @description     Adds "Move to" (virtual desktop), "Show this window on all desktops", and "Show windows from this app on all desktops" to the window menu (right-click on the title bar or Alt+Space)
-// @version         0.6
+// @description     Adds "Move to" and "Move to and follow" (virtual desktop), "Show this window on all desktops", and "Show windows from this app on all desktops" to the window menu (right-click on the title bar or Alt+Space)
+// @version         0.7-rc3
 // @author          stoilms
 // @github          https://github.com/stoilms
 // @twitter         https://x.com/stoilms
@@ -25,20 +25,21 @@
 Adds the Task View virtual desktop options to the normal window menu, the one you get by right-clicking a window's title bar, pressing Alt+Space, or Shift+right-clicking its taskbar button:
 
 - **Move to ▸** (lists your existing virtual desktops so you can move a window to another desktop in one click without opening Task View)
+- **Move to and follow ▸** (same list, but also switches to that desktop and keeps the window focused)
 - **Show this window on all desktops**
 - **Show windows from this app on all desktops**
 
 The pin items are ticked when the option is on, just like in Task View. Clicking a ticked item turns it off again. When the whole app is shown on all desktops, the window item is ticked and greyed out, because it has no effect on its own in that state.
 
-In the **Move to** submenu, each desktop is shown with its custom name (or `Desktop 1`, `Desktop 2`, etc.). The desktop the window is currently on is ticked and greyed out. **Move to** is greyed out when only one desktop exists or while the window is shown on all desktops.
+In the **Move to** and **Move to and follow** submenus, each desktop is shown with its custom name (or `Desktop 1`, `Desktop 2`, etc.). The desktop the window is currently on is ticked and greyed out. Both submenus are greyed out when only one desktop exists or while the window is shown on all desktops.
 
 ## How it works
 
-The mod adds the items to each window's own menu. Pinning uses the Windows shell virtual desktop interfaces (the same way Task View does), and moving a window to another desktop uses the documented `IVirtualDesktopManager` interface together with the desktop list stored by Explorer. The items are greyed out when Windows doesn't treat the window as one that can be moved or pinned (for example, windows that don't appear in Task View).
+The mod adds the items to each window's own menu. Pinning uses the Windows shell virtual desktop interfaces (the same way Task View does), and moving a window to another desktop uses the documented `IVirtualDesktopManager` interface together with the desktop list stored by Explorer. **Move to and follow** then switches to the window's new desktop and focuses the window. Switching desktops has no public API, so this one step uses an undocumented internal shell interface (matched safely per Windows version). The items are greyed out when Windows doesn't treat the window as one that can be moved or pinned (for example, windows that don't appear in Task View).
 
 ## Limitations
 
-- Pinning relies on undocumented Windows virtual desktop interfaces, which Microsoft can change in any update. Moving a window uses the documented `IVirtualDesktopManager` interface and Explorer's `VirtualDesktops` registry list. It was written for Windows 11 (tested on 26H2) and should work on Windows 10 (untested).
+- Pinning relies on undocumented Windows virtual desktop interfaces, which Microsoft can change in any update. Moving a window uses the documented `IVirtualDesktopManager` interface and Explorer's `VirtualDesktops` registry list. The desktop switch in **Move to and follow** uses the undocumented internal desktop manager, which is detected per Windows version (Windows 10, Windows 11 23H2, and Windows 11 24H2 and later); on an unrecognised build the window is still moved but the desktop doesn't switch. It was written for Windows 11 (tested on 26H2) and should work on Windows 10 (untested).
 - Apps that draw their own title bar menu (some Electron apps, for example) don't show the window menu on right-click. Alt+Space usually still works for them.
 - Some elevated or sandboxed apps may still show the items greyed out if Windows blocks communication with the shell (an elevated Command Prompt has been tested to work).
 - Windows that already existed when the mod was turned on get the items once you activate or right-click them, which normally happens before you open the menu.
@@ -55,9 +56,15 @@ You can rename the menu items and the fallback prefix for unnamed desktops, for 
 - moveToItemText: Move to
   $name: Move to submenu label
   $description: Text of the submenu that moves this window to another virtual desktop
+- moveFollowItemText: Move to and follow
+  $name: Move to and follow submenu label
+  $description: Text of the submenu that moves this window to another virtual desktop and switches to that desktop with the window focused
 - desktopNamePrefix: Desktop
   $name: Unnamed desktop prefix
   $description: Prefix used for desktops that don't have a custom name (e.g. "Desktop" -> "Desktop 1", "Desktop 2")
+- animateDesktopSwitch: true
+  $name: Animate desktop switch
+  $description: Use the same slide animation as Ctrl+Win+Left/Right when "Move to and follow" switches desktops (Windows 11). Turn off for an instant switch
 - windowItemText: Show this window on all desktops
   $name: Window item label
   $description: Text of the menu item that shows only this window on all desktops
@@ -97,6 +104,8 @@ constexpr UINT ID_SEPARATOR = 0x8D30;
 constexpr UINT ID_MOVE_TO_SUBMENU = 0x8D40;
 constexpr UINT ID_MOVE_DESKTOP_BASE = 0x8D50;
 constexpr UINT kMaxMoveDesktops = 32;  // 0x8D50..0x8F40 in steps of 0x10
+constexpr UINT ID_MOVE_FOLLOW_SUBMENU = 0x8F50;
+constexpr UINT ID_MOVE_FOLLOW_DESKTOP_BASE = 0x8F60;  // 0x8F60..0x9150
 
 // Tag stored in MENUITEMINFOW::dwItemData so we can tell our items apart from
 // any app's own items that happen to pick the same command IDs.
@@ -190,6 +199,79 @@ struct IVirtualDesktopManager_ : public IUnknown {
         REFGUID desktopId) = 0;
 };
 
+// Undocumented internal virtual desktop manager, used only to switch the
+// current desktop for "Move to and follow" (there is no public API for that).
+// Its IIDs change between Windows releases, so each known IID is probed with
+// QueryService, which fails safely (E_NOINTERFACE) on unknown builds instead
+// of calling into a mismatched vtable. Only methods whose order is identical
+// across all listed versions are used (GetDesktops and SwitchDesktop).
+const GUID CLSID_VirtualDesktopManagerInternal = {
+    0xC5E0CDCA, 0x7B6E, 0x41B2, {0x9F, 0xC4, 0xD9, 0x39, 0x75, 0xCC, 0x46, 0x7B}};
+
+// IObjectArray (objectarray.h), declared locally.
+struct IObjectArray_ : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetCount(UINT* count) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetAt(UINT index,
+                                            REFIID riid,
+                                            void** ppv) = 0;
+};
+
+struct IVirtualDesktop_ : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE vt_IsViewVisible(IUnknown*, BOOL*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetID(GUID* id) = 0;
+    // (more methods follow on Windows 11, unused)
+};
+
+struct IVirtualDesktopManagerInternal_ : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE vt_GetCount(UINT*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE vt_MoveViewToDesktop(IUnknown*,
+                                                           IUnknown*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE vt_CanViewMoveDesktops(IUnknown*,
+                                                             BOOL*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE vt_GetCurrentDesktop(IUnknown**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDesktops(IObjectArray_** desktops) = 0;
+    virtual HRESULT STDMETHODCALLTYPE vt_GetAdjacentDesktop(IUnknown*,
+                                                            int,
+                                                            IUnknown**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SwitchDesktop(
+        IVirtualDesktop_* desktop) = 0;
+    // (more methods follow, differing between versions, called by vtable slot
+    // index from VirtualDesktopInternalVersion where needed)
+};
+
+struct VirtualDesktopInternalVersion {
+    const wchar_t* name;
+    IID managerIid;
+    IID desktopIid;
+    // Method index (after IUnknown) of SwitchDesktopWithAnimation, or -1 if
+    // the version doesn't have it.
+    int switchWithAnimationIndex;
+};
+
+static const VirtualDesktopInternalVersion kVirtualDesktopInternalVersions[] = {
+    // Windows 11 24H2 / 25H2 / 26H2 (builds 26100+). SwitchDesktop (6),
+    // SwitchDesktopAndMoveForegroundView (7), CreateDesktop, MoveDesktop,
+    // RemoveDesktop, FindDesktop, GetDesktopSwitchIncludeExcludeViews,
+    // SetDesktopName, SetDesktopWallpaper, UpdateWallpaperPathForAllDesktops,
+    // CopyDesktopState, CreateRemoteDesktop, SwitchRemoteDesktop,
+    // SwitchDesktopWithAnimation (19).
+    {L"Windows 11 24H2+",
+     {0x53F5CA0B, 0x158F, 0x4124, {0x90, 0x0C, 0x05, 0x71, 0x58, 0x06, 0x0B, 0x27}},
+     {0x3F07F4BE, 0xB107, 0x441A, {0xAF, 0x0F, 0x39, 0xD8, 0x25, 0x29, 0x07, 0x2C}},
+     19},
+    // Windows 11 22H2 / 23H2 (builds 22621.2215+ / 22631). Same as above
+    // without SwitchDesktopAndMoveForegroundView.
+    {L"Windows 11 23H2",
+     {0xA3175F2D, 0x239C, 0x4BD2, {0x8A, 0xA0, 0xEE, 0xBA, 0x8B, 0x0B, 0x13, 0x8E}},
+     {0x3F07F4BE, 0xB107, 0x441A, {0xAF, 0x0F, 0x39, 0xD8, 0x25, 0x29, 0x07, 0x2C}},
+     18},
+    // Windows 10 (builds 10240..19045).
+    {L"Windows 10",
+     {0xF31574D6, 0xB682, 0x4CDC, {0xBD, 0x56, 0x18, 0x27, 0x86, 0x0A, 0xBE, 0xC6}},
+     {0xFF72FFDD, 0xBE7E, 0x43FC, {0x9C, 0x03, 0xAD, 0x81, 0x68, 0x1E, 0x88, 0xE4}},
+     -1},
+};
+
 template <typename T>
 static void SafeRelease(T*& p) {
     if (p) {
@@ -207,9 +289,11 @@ static std::atomic<int> g_hooksInFlight{0};
 
 static std::mutex g_settingsMutex;
 static std::wstring g_moveToItemText;
+static std::wstring g_moveFollowItemText;
 static std::wstring g_desktopNamePrefix;
 static std::wstring g_windowItemText;
 static std::wstring g_appItemText;
+static std::atomic<bool> g_animateDesktopSwitch{true};
 
 struct ThreadHooks {
     HANDLE thread;
@@ -237,6 +321,7 @@ static UINT g_runFromThreadMsg;
 
 struct MenuLabels {
     std::wstring moveToText;
+    std::wstring moveFollowText;
     std::wstring desktopPrefix;
     std::wstring windowText;
     std::wstring appText;
@@ -244,12 +329,16 @@ struct MenuLabels {
 
 static void LoadSettings() {
     PCWSTR moveToText = Wh_GetStringSetting(L"moveToItemText");
+    PCWSTR moveFollowText = Wh_GetStringSetting(L"moveFollowItemText");
     PCWSTR desktopPrefix = Wh_GetStringSetting(L"desktopNamePrefix");
     PCWSTR windowText = Wh_GetStringSetting(L"windowItemText");
     PCWSTR appText = Wh_GetStringSetting(L"appItemText");
 
     std::lock_guard<std::mutex> lock(g_settingsMutex);
     g_moveToItemText = (moveToText && *moveToText) ? moveToText : L"Move to";
+    g_moveFollowItemText = (moveFollowText && *moveFollowText)
+                               ? moveFollowText
+                               : L"Move to and follow";
     g_desktopNamePrefix =
         (desktopPrefix && *desktopPrefix) ? desktopPrefix : L"Desktop";
     g_windowItemText = (windowText && *windowText)
@@ -260,15 +349,18 @@ static void LoadSettings() {
                         : L"Show windows from this app on all desktops";
 
     Wh_FreeStringSetting(moveToText);
+    Wh_FreeStringSetting(moveFollowText);
     Wh_FreeStringSetting(desktopPrefix);
     Wh_FreeStringSetting(windowText);
     Wh_FreeStringSetting(appText);
+
+    g_animateDesktopSwitch = Wh_GetIntSetting(L"animateDesktopSwitch") != 0;
 }
 
 static MenuLabels GetLabels() {
     std::lock_guard<std::mutex> lock(g_settingsMutex);
-    return {g_moveToItemText, g_desktopNamePrefix, g_windowItemText,
-            g_appItemText};
+    return {g_moveToItemText, g_moveFollowItemText, g_desktopNamePrefix,
+            g_windowItemText, g_appItemText};
 }
 
 // ---------------------------------------------------------------------------
@@ -276,7 +368,18 @@ static MenuLabels GetLabels() {
 // on the app's UI thread)
 // ---------------------------------------------------------------------------
 
-enum class PinAction { Query, ToggleWindow, ToggleApp, MoveToDesktop };
+enum class PinAction {
+    Query,
+    ToggleWindow,
+    ToggleApp,
+    MoveToDesktop,
+    MoveToDesktopAndFollow,
+};
+
+static bool IsMoveAction(PinAction action) {
+    return action == PinAction::MoveToDesktop ||
+           action == PinAction::MoveToDesktopAndFollow;
+}
 
 struct DesktopInfo {
     GUID id = GUID_NULL;
@@ -369,8 +472,14 @@ struct ShellClient {
     IApplicationViewCollection_* viewCollection = nullptr;
     IVirtualDesktopPinnedApps_* pinnedApps = nullptr;
     IVirtualDesktopManager_* desktopManager = nullptr;
+    IVirtualDesktopManagerInternal_* desktopInternal = nullptr;
+    IID desktopInternalDesktopIid = {};
+    int desktopInternalSwitchAnimIndex = -1;
+    bool desktopInternalProbed = false;
 
     void Reset() {
+        SafeRelease(desktopInternal);
+        desktopInternalProbed = false;
         SafeRelease(desktopManager);
         SafeRelease(pinnedApps);
         SafeRelease(viewCollection);
@@ -439,6 +548,35 @@ struct ShellClient {
         return true;
     }
 
+    // Requires EnsureConnected(). Probes the known internal manager IIDs once
+    // per shell connection.
+    bool EnsureDesktopInternal() {
+        if (desktopInternal) {
+            return true;
+        }
+        if (desktopInternalProbed || !serviceProvider) {
+            return false;
+        }
+        desktopInternalProbed = true;
+
+        for (const auto& version : kVirtualDesktopInternalVersions) {
+            HRESULT hr = serviceProvider->QueryService(
+                CLSID_VirtualDesktopManagerInternal, version.managerIid,
+                (void**)&desktopInternal);
+            if (SUCCEEDED(hr) && desktopInternal) {
+                desktopInternalDesktopIid = version.desktopIid;
+                desktopInternalSwitchAnimIndex =
+                    version.switchWithAnimationIndex;
+                Wh_Log(L"IVirtualDesktopManagerInternal: %s", version.name);
+                return true;
+            }
+            desktopInternal = nullptr;
+        }
+
+        Wh_Log(L"IVirtualDesktopManagerInternal unavailable on this build");
+        return false;
+    }
+
     ~ShellClient() { Reset(); }
 };
 
@@ -450,6 +588,97 @@ static bool IsRpcDisconnectError(HRESULT hr) {
            hr == HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE) ||
            hr == HRESULT_FROM_WIN32(RPC_S_CALL_FAILED) ||
            hr == HRESULT_FROM_WIN32(RPC_S_CALL_FAILED_DNE);
+}
+
+// Switches the current virtual desktop with the same slide animation as
+// Ctrl+Win+Arrow when available (Windows 11), falling back to an instant
+// switch.
+static HRESULT SwitchDesktopMaybeAnimated(ShellClient& client,
+                                          IVirtualDesktop_* desktop) {
+    if (g_animateDesktopSwitch && client.desktopInternalSwitchAnimIndex >= 0) {
+        using SwitchFn =
+            HRESULT(STDMETHODCALLTYPE*)(IUnknown*, IVirtualDesktop_*);
+        void** vtable = *reinterpret_cast<void***>(client.desktopInternal);
+        auto switchWithAnimation = reinterpret_cast<SwitchFn>(
+            vtable[3 + client.desktopInternalSwitchAnimIndex]);
+        HRESULT hr = switchWithAnimation(client.desktopInternal, desktop);
+        Wh_Log(L"SwitchDesktopWithAnimation: 0x%08X", (unsigned)hr);
+        if (SUCCEEDED(hr) || IsRpcDisconnectError(hr)) {
+            return hr;
+        }
+    }
+
+    return client.desktopInternal->SwitchDesktop(desktop);
+}
+
+// Switches the current virtual desktop to the given one via the internal
+// desktop manager.
+static HRESULT SwitchToDesktop(ShellClient& client, const GUID& desktopId) {
+    if (!client.EnsureConnected() || !client.EnsureDesktopInternal()) {
+        return E_NOINTERFACE;
+    }
+
+    IObjectArray_* desktops = nullptr;
+    HRESULT hr = client.desktopInternal->GetDesktops(&desktops);
+    if (FAILED(hr) || !desktops) {
+        return FAILED(hr) ? hr : E_FAIL;
+    }
+
+    UINT count = 0;
+    hr = desktops->GetCount(&count);
+    HRESULT result = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    for (UINT i = 0; SUCCEEDED(hr) && i < count; i++) {
+        IVirtualDesktop_* desktop = nullptr;
+        if (FAILED(desktops->GetAt(i, client.desktopInternalDesktopIid,
+                                   (void**)&desktop)) ||
+            !desktop) {
+            continue;
+        }
+        GUID id = GUID_NULL;
+        bool match = SUCCEEDED(desktop->GetID(&id)) && IsEqualGUID(id, desktopId);
+        if (match) {
+            result = SwitchDesktopMaybeAnimated(client, desktop);
+        }
+        desktop->Release();
+        if (match) {
+            break;
+        }
+    }
+
+    desktops->Release();
+    return result;
+}
+
+// Switches to the desktop a window was just moved to and focuses the window.
+// IApplicationView::SwitchTo alone doesn't change the current desktop, so
+// the desktop is switched first via the internal desktop manager.
+static void FollowWindowToDesktop(ShellClient& client,
+                                  HWND hwnd,
+                                  IApplicationView_* view,
+                                  const GUID& targetDesktopId) {
+    // Wait briefly until the shell reports the window on the target desktop so
+    // the switch doesn't race the move.
+    for (int i = 0; i < 20; i++) {
+        GUID current = GUID_NULL;
+        if (FAILED(client.desktopManager->GetWindowDesktopId(hwnd, &current)) ||
+            IsEqualGUID(current, targetDesktopId)) {
+            break;
+        }
+        Sleep(10);
+    }
+
+    HRESULT hr = SwitchToDesktop(client, targetDesktopId);
+    Wh_Log(L"Switch to desktop for window %p: 0x%08X", hwnd, (unsigned)hr);
+
+    // Focus the moved window on its new desktop.
+    if (view) {
+        hr = view->vt_SwitchTo();
+        Wh_Log(L"Switch to window %p: 0x%08X", hwnd, (unsigned)hr);
+    }
+    if (GetForegroundWindow() != hwnd) {
+        BOOL ok = SetForegroundWindow(hwnd);
+        Wh_Log(L"SetForegroundWindow for window %p: %d", hwnd, (int)ok);
+    }
 }
 
 static PinState DoPinWorkOnce(ShellClient& client,
@@ -509,6 +738,7 @@ static PinState DoPinWorkOnce(ShellClient& client,
             switch (action) {
                 case PinAction::Query:
                 case PinAction::MoveToDesktop:
+                case PinAction::MoveToDesktopAndFollow:
                     break;
 
                 case PinAction::ToggleWindow:
@@ -560,7 +790,7 @@ static PinState DoPinWorkOnce(ShellClient& client,
     }
 
     if (!rpcDisconnected && client.EnsureDesktopManager()) {
-        if (action == PinAction::MoveToDesktop) {
+        if (IsMoveAction(action)) {
             HRESULT hr =
                 client.desktopManager->MoveWindowToDesktop(hwnd, targetDesktopId);
             if (IsRpcDisconnectError(hr)) {
@@ -570,6 +800,11 @@ static PinState DoPinWorkOnce(ShellClient& client,
                 if (SUCCEEDED(hr)) {
                     state.hasWindowDesktop = true;
                     state.windowDesktopId = targetDesktopId;
+
+                    if (action == PinAction::MoveToDesktopAndFollow) {
+                        FollowWindowToDesktop(client, hwnd, view,
+                                              targetDesktopId);
+                    }
                 }
             }
         } else {
@@ -865,10 +1100,34 @@ static bool MenuHasOurItem(HMENU menu, UINT id) {
            mii.dwItemData == kMenuItemMarker;
 }
 
+// Decodes a "Move to" / "Move to and follow" submenu command into the desktop
+// index shown in the submenu.
+static bool DecodeMoveCommand(UINT cmd, UINT* index, bool* follow) {
+    for (int i = 0; i < 2; i++) {
+        UINT base = i == 0 ? ID_MOVE_DESKTOP_BASE : ID_MOVE_FOLLOW_DESKTOP_BASE;
+        if (cmd >= base && cmd < base + kMaxMoveDesktops * 0x10 &&
+            (cmd & 0x0F) == 0) {
+            if (index) {
+                *index = (cmd - base) / 0x10;
+            }
+            if (follow) {
+                *follow = i == 1;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool IsMoveDesktopCommand(UINT cmd) {
-    return cmd >= ID_MOVE_DESKTOP_BASE &&
-           cmd < ID_MOVE_DESKTOP_BASE + kMaxMoveDesktops * 0x10 &&
-           (cmd & 0x0F) == 0;
+    return DecodeMoveCommand(cmd, nullptr, nullptr);
+}
+
+// True if the menu already contains all of our top-level items.
+static bool MenuHasAllOurItems(HMENU menu) {
+    return MenuHasOurItem(menu, ID_PIN_WINDOW) &&
+           MenuHasOurItem(menu, ID_MOVE_TO_SUBMENU) &&
+           MenuHasOurItem(menu, ID_MOVE_FOLLOW_SUBMENU);
 }
 
 static std::wstring EscapeMenuAccelerators(const std::wstring& text) {
@@ -933,6 +1192,9 @@ static void RemoveItems(HMENU menu) {
     if (MenuHasOurItem(menu, ID_MOVE_TO_SUBMENU)) {
         DeleteMenu(menu, ID_MOVE_TO_SUBMENU, MF_BYCOMMAND);
     }
+    if (MenuHasOurItem(menu, ID_MOVE_FOLLOW_SUBMENU)) {
+        DeleteMenu(menu, ID_MOVE_FOLLOW_SUBMENU, MF_BYCOMMAND);
+    }
     if (MenuHasOurItem(menu, ID_PIN_WINDOW)) {
         DeleteMenu(menu, ID_PIN_WINDOW, MF_BYCOMMAND);
     }
@@ -948,6 +1210,7 @@ static void RemoveItems(HMENU menu) {
 //   Restore / Move / Size / Minimise / Maximise
 //   ---------
 //   Move to                        >
+//   Move to and follow             >
 //   Show this window on all desktops
 //   Show windows from this app on all desktops
 //   ---------
@@ -957,8 +1220,7 @@ static bool EnsureItems(HMENU menu) {
         return false;
     }
 
-    if (MenuHasOurItem(menu, ID_PIN_WINDOW) &&
-        MenuHasOurItem(menu, ID_MOVE_TO_SUBMENU)) {
+    if (MenuHasAllOurItems(menu)) {
         return true;
     }
 
@@ -966,6 +1228,7 @@ static bool EnsureItems(HMENU menu) {
 
     // Don't collide with another app or tool using the same command IDs.
     if (MenuHasCommand(menu, ID_MOVE_TO_SUBMENU) ||
+        MenuHasCommand(menu, ID_MOVE_FOLLOW_SUBMENU) ||
         MenuHasCommand(menu, ID_PIN_WINDOW) ||
         MenuHasCommand(menu, ID_PIN_APP) ||
         MenuHasCommand(menu, ID_SEPARATOR)) {
@@ -993,6 +1256,10 @@ static bool EnsureItems(HMENU menu) {
                               labels.moveToText.c_str())) {
             pos++;
         }
+        if (InsertSubMenuItem(menu, pos, ID_MOVE_FOLLOW_SUBMENU,
+                              labels.moveFollowText.c_str())) {
+            pos++;
+        }
         InsertTextItem(menu, pos++, ID_PIN_WINDOW, labels.windowText.c_str());
         InsertTextItem(menu, pos++, ID_PIN_APP, labels.appText.c_str());
         InsertSeparator(menu, pos);
@@ -1001,6 +1268,10 @@ static bool EnsureItems(HMENU menu) {
         InsertSeparator(menu, pos++);
         if (InsertSubMenuItem(menu, pos, ID_MOVE_TO_SUBMENU,
                               labels.moveToText.c_str())) {
+            pos++;
+        }
+        if (InsertSubMenuItem(menu, pos, ID_MOVE_FOLLOW_SUBMENU,
+                              labels.moveFollowText.c_str())) {
             pos++;
         }
         InsertTextItem(menu, pos++, ID_PIN_WINDOW, labels.windowText.c_str());
@@ -1066,15 +1337,17 @@ static void SetItemState(HMENU menu,
     SetMenuItemInfoW(menu, id, FALSE, &mii);
 }
 
-static void PopulateMoveToSubMenu(HWND root,
-                                  HMENU menu,
-                                  bool ok,
-                                  const PinState& state,
-                                  const MenuLabels& labels) {
+static void FillMoveSubMenu(HMENU menu,
+                            UINT subMenuId,
+                            UINT baseId,
+                            const std::wstring& subMenuText,
+                            bool canMove,
+                            size_t count,
+                            const PinState& state,
+                            const MenuLabels& labels) {
     MENUITEMINFOW mii = {sizeof(mii)};
     mii.fMask = MIIM_SUBMENU;
-    if (!GetMenuItemInfoW(menu, ID_MOVE_TO_SUBMENU, FALSE, &mii) ||
-        !mii.hSubMenu) {
+    if (!GetMenuItemInfoW(menu, subMenuId, FALSE, &mii) || !mii.hSubMenu) {
         return;
     }
     HMENU subMenu = mii.hSubMenu;
@@ -1082,26 +1355,11 @@ static void PopulateMoveToSubMenu(HWND root,
     while (DeleteMenu(subMenu, 0, MF_BYPOSITION)) {
     }
 
-    bool canMove = ok && state.desktops.size() >= 2 &&
-                   !state.windowPinned && !state.appPinned &&
-                   (state.hasWindowDesktop ||
-                    (state.serviceAvailable && state.hasView));
-
-    SetItemState(menu, ID_MOVE_TO_SUBMENU, labels.moveToText, canMove, false);
+    SetItemState(menu, subMenuId, subMenuText, canMove, false);
 
     if (!canMove) {
-        std::lock_guard<std::mutex> lock(g_desktopListMutex);
-        g_windowDesktopList.erase(root);
         return;
     }
-
-    size_t count = state.desktops.size();
-    if (count > kMaxMoveDesktops) {
-        count = kMaxMoveDesktops;
-    }
-
-    std::vector<GUID> targetGuids;
-    targetGuids.reserve(count);
 
     for (size_t i = 0; i < count; i++) {
         const DesktopInfo& d = state.desktops[i];
@@ -1118,15 +1376,45 @@ static void PopulateMoveToSubMenu(HWND root,
         item.fType = MFT_STRING;
         item.fState = isCurrent ? (MFS_DISABLED | MFS_CHECKED)
                                 : (MFS_ENABLED | MFS_UNCHECKED);
-        item.wID = ID_MOVE_DESKTOP_BASE + static_cast<UINT>(i) * 0x10;
+        item.wID = baseId + static_cast<UINT>(i) * 0x10;
         item.dwItemData = kMenuItemMarker;
         item.dwTypeData = const_cast<LPWSTR>(label.c_str());
         InsertMenuItemW(subMenu, static_cast<UINT>(i), TRUE, &item);
+    }
+}
 
-        targetGuids.push_back(d.id);
+static void PopulateMoveToSubMenus(HWND root,
+                                   HMENU menu,
+                                   bool ok,
+                                   const PinState& state,
+                                   const MenuLabels& labels) {
+    bool canMove = ok && state.desktops.size() >= 2 &&
+                   !state.windowPinned && !state.appPinned &&
+                   (state.hasWindowDesktop ||
+                    (state.serviceAvailable && state.hasView));
+
+    size_t count = state.desktops.size();
+    if (count > kMaxMoveDesktops) {
+        count = kMaxMoveDesktops;
     }
 
+    FillMoveSubMenu(menu, ID_MOVE_TO_SUBMENU, ID_MOVE_DESKTOP_BASE,
+                    labels.moveToText, canMove, count, state, labels);
+    FillMoveSubMenu(menu, ID_MOVE_FOLLOW_SUBMENU, ID_MOVE_FOLLOW_DESKTOP_BASE,
+                    labels.moveFollowText, canMove, count, state, labels);
+
     std::lock_guard<std::mutex> lock(g_desktopListMutex);
+    if (!canMove) {
+        g_windowDesktopList.erase(root);
+        return;
+    }
+
+    // Both submenus list the same desktops in the same order.
+    std::vector<GUID> targetGuids;
+    targetGuids.reserve(count);
+    for (size_t i = 0; i < count; i++) {
+        targetGuids.push_back(state.desktops[i].id);
+    }
     g_windowDesktopList[root] = std::move(targetGuids);
 }
 
@@ -1135,7 +1423,7 @@ static void ApplyPinStateToMenu(HWND root,
                                 bool ok,
                                 const PinState& state,
                                 const MenuLabels& labels) {
-    PopulateMoveToSubMenu(root, menu, ok, state, labels);
+    PopulateMoveToSubMenus(root, menu, ok, state, labels);
 
     if (!ok) {
         // Query timed out (e.g. shell busy); leave pin items clickable and
@@ -1171,8 +1459,7 @@ static void SyncSystemMenuAfterToggle(HWND root, const PinState& state) {
     }
 
     HMENU menu = GetSystemMenu(root, FALSE);
-    if (!MenuHasOurItem(menu, ID_PIN_WINDOW) ||
-        !MenuHasOurItem(menu, ID_MOVE_TO_SUBMENU)) {
+    if (!MenuHasAllOurItems(menu)) {
         // Re-insert if another mod or the app reset the system menu via
         // GetSystemMenu(hwnd, TRUE).
         if (!IsEligibleWindow(root) || !EnsureItems(menu)) {
@@ -1284,8 +1571,7 @@ static void RefreshPreparedSystemMenu(HWND hwnd, const wchar_t* source) {
     }
 
     HMENU menu = GetSystemMenu(root, FALSE);
-    if (!MenuHasOurItem(menu, ID_PIN_WINDOW) ||
-        !MenuHasOurItem(menu, ID_MOVE_TO_SUBMENU)) {
+    if (!MenuHasAllOurItems(menu)) {
         // Re-insert if another mod or the app reset the system menu via
         // GetSystemMenu(hwnd, TRUE).
         if (!IsEligibleWindow(root) || !EnsureItems(menu)) {
@@ -1360,8 +1646,11 @@ static bool IsOurMenuCommand(HWND hwnd, WPARAM wParam) {
 
     // Also handle apps that clone the system menu before WM_INITMENUPOPUP so
     // the submenu items were populated on the clone rather than privateMenu.
-    if (IsMoveDesktopCommand(cmd) && MenuHasOurItem(menu, ID_MOVE_TO_SUBMENU)) {
-        UINT idx = (cmd - ID_MOVE_DESKTOP_BASE) / 0x10;
+    UINT idx = 0;
+    bool follow = false;
+    if (DecodeMoveCommand(cmd, &idx, &follow) &&
+        MenuHasOurItem(menu,
+                       follow ? ID_MOVE_FOLLOW_SUBMENU : ID_MOVE_TO_SUBMENU)) {
         std::lock_guard<std::mutex> lock(g_desktopListMutex);
         auto it = g_windowDesktopList.find(root);
         return it != g_windowDesktopList.end() && idx < it->second.size();
@@ -1397,8 +1686,9 @@ static void OnOurCommand(HWND hwnd, WPARAM wParam) {
 
     InvalidateQueryCache(root);
 
-    if (IsMoveDesktopCommand(cmd)) {
-        UINT idx = (cmd - ID_MOVE_DESKTOP_BASE) / 0x10;
+    UINT idx = 0;
+    bool follow = false;
+    if (DecodeMoveCommand(cmd, &idx, &follow)) {
         GUID targetDesktopId = GUID_NULL;
         bool found = false;
         {
@@ -1410,8 +1700,10 @@ static void OnOurCommand(HWND hwnd, WPARAM wParam) {
             }
         }
         if (found) {
-            RunPinWorker(root, PinAction::MoveToDesktop, 0, nullptr,
-                         targetDesktopId);
+            RunPinWorker(root,
+                         follow ? PinAction::MoveToDesktopAndFollow
+                                : PinAction::MoveToDesktop,
+                         0, nullptr, targetDesktopId);
         }
         return;
     }
