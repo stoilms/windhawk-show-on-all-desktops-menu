@@ -7,10 +7,10 @@ A [Windhawk](https://windhawk.net/) mod that adds the Task View virtual desktop 
 - **Show this window on all desktops**
 - **Show windows from this app on all desktops**
 
-## Features (v0.7-rc2)
+## Features (v0.7-rc3)
 
 - **One-click Move to desktop:** Adds a **Move to ▸** submenu listing each existing virtual desktop by its custom name (or `Desktop 1`, `Desktop 2`, etc.). The window's current desktop is ticked and greyed out, and **Move to** is greyed out when only one desktop exists or while the window is pinned to all desktops. Uses the documented `IVirtualDesktopManager` API and Explorer's `VirtualDesktops` registry list so it doesn't depend on build-specific internal desktop GUIDs.
-- **Move to and follow:** A second **Move to and follow ▸** submenu with the same desktop list that moves the window and then switches to its new desktop with the window focused. Switching desktops has no public API, so it uses the undocumented `IVirtualDesktopManagerInternal::SwitchDesktop`, safely probing the known interface IDs for Windows 10, Windows 11 23H2, and Windows 11 24H2+ (on an unrecognised build the window is still moved, but the desktop doesn't switch).
+- **Move to and follow:** A second **Move to and follow ▸** submenu with the same desktop list that moves the window and then switches to its new desktop with the window focused. Switching desktops has no public API, so it uses the undocumented `IVirtualDesktopManagerInternal::SwitchDesktop`, safely probing the known interface IDs for Windows 10, Windows 11 23H2, and Windows 11 24H2+ (on an unrecognised build the window is still moved, but the desktop doesn't switch). On Windows 11 the switch uses the same slide animation as `Ctrl+Win+Left/Right` (can be turned off in settings).
 - **Native Task View behavior:** Pin items are ticked when active, and clicking a ticked item turns it off again. When the whole app is shown on all desktops, the per-window item is ticked and greyed out because it has no separate effect in that state.
 - **Persistent shell worker:** Runs all shell COM calls on a lazily started background MTA worker thread so app UI threads are never blocked, caches the Explorer COM interfaces, and automatically reconnects if `explorer.exe` restarts.
 - **Graceful timeout fallback:** If a shell state query times out (e.g. while Explorer is busy), the pin items stay clickable and unticked rather than greyed out, and clicking re-queries the real state before toggling.
@@ -27,6 +27,7 @@ Updated labels take effect automatically the next time any window menu opens. Yo
 | **Move to submenu label** (`moveToItemText`) | `Move to` | Text of the submenu that moves this window to another virtual desktop. |
 | **Move to and follow submenu label** (`moveFollowItemText`) | `Move to and follow` | Text of the submenu that moves this window to another virtual desktop and switches to that desktop with the window focused. |
 | **Unnamed desktop prefix** (`desktopNamePrefix`) | `Desktop` | Prefix used for desktops without a custom name (e.g. `Desktop 1`, `Desktop 2`). |
+| **Animate desktop switch** (`animateDesktopSwitch`) | On | Use the `Ctrl+Win+Left/Right` slide animation when **Move to and follow** switches desktops (Windows 11). Turn off for an instant switch. |
 | **Window item label** (`windowItemText`) | `Show this window on all desktops` | Text of the menu item that shows only this window on all desktops. |
 | **App item label** (`appItemText`) | `Show windows from this app on all desktops` | Text of the menu item that shows every window of this app on all desktops. |
 

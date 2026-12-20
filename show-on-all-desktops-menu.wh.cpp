@@ -2,7 +2,7 @@
 // @id              show-on-all-desktops-menu
 // @name            Show on All Desktops in Window Menu
 // @description     Adds "Move to" and "Move to and follow" (virtual desktop), "Show this window on all desktops", and "Show windows from this app on all desktops" to the window menu (right-click on the title bar or Alt+Space)
-// @version         0.7-rc2
+// @version         0.7-rc3
 // @author          stoilms
 // @github          https://github.com/stoilms
 // @twitter         https://x.com/stoilms
@@ -62,6 +62,9 @@ You can rename the menu items and the fallback prefix for unnamed desktops, for 
 - desktopNamePrefix: Desktop
   $name: Unnamed desktop prefix
   $description: Prefix used for desktops that don't have a custom name (e.g. "Desktop" -> "Desktop 1", "Desktop 2")
+- animateDesktopSwitch: true
+  $name: Animate desktop switch
+  $description: Use the same slide animation as Ctrl+Win+Left/Right when "Move to and follow" switches desktops (Windows 11). Turn off for an instant switch
 - windowItemText: Show this window on all desktops
   $name: Window item label
   $description: Text of the menu item that shows only this window on all desktops
@@ -232,28 +235,41 @@ struct IVirtualDesktopManagerInternal_ : public IUnknown {
                                                             IUnknown**) = 0;
     virtual HRESULT STDMETHODCALLTYPE SwitchDesktop(
         IVirtualDesktop_* desktop) = 0;
-    // (more methods follow, differing between versions, unused)
+    // (more methods follow, differing between versions, called by vtable slot
+    // index from VirtualDesktopInternalVersion where needed)
 };
 
 struct VirtualDesktopInternalVersion {
     const wchar_t* name;
     IID managerIid;
     IID desktopIid;
+    // Method index (after IUnknown) of SwitchDesktopWithAnimation, or -1 if
+    // the version doesn't have it.
+    int switchWithAnimationIndex;
 };
 
 static const VirtualDesktopInternalVersion kVirtualDesktopInternalVersions[] = {
-    // Windows 11 24H2 / 25H2 / 26H2 (builds 26100+).
+    // Windows 11 24H2 / 25H2 / 26H2 (builds 26100+). SwitchDesktop (6),
+    // SwitchDesktopAndMoveForegroundView (7), CreateDesktop, MoveDesktop,
+    // RemoveDesktop, FindDesktop, GetDesktopSwitchIncludeExcludeViews,
+    // SetDesktopName, SetDesktopWallpaper, UpdateWallpaperPathForAllDesktops,
+    // CopyDesktopState, CreateRemoteDesktop, SwitchRemoteDesktop,
+    // SwitchDesktopWithAnimation (19).
     {L"Windows 11 24H2+",
      {0x53F5CA0B, 0x158F, 0x4124, {0x90, 0x0C, 0x05, 0x71, 0x58, 0x06, 0x0B, 0x27}},
-     {0x3F07F4BE, 0xB107, 0x441A, {0xAF, 0x0F, 0x39, 0xD8, 0x25, 0x29, 0x07, 0x2C}}},
-    // Windows 11 22H2 / 23H2 (builds 22621.2215+ / 22631).
+     {0x3F07F4BE, 0xB107, 0x441A, {0xAF, 0x0F, 0x39, 0xD8, 0x25, 0x29, 0x07, 0x2C}},
+     19},
+    // Windows 11 22H2 / 23H2 (builds 22621.2215+ / 22631). Same as above
+    // without SwitchDesktopAndMoveForegroundView.
     {L"Windows 11 23H2",
      {0xA3175F2D, 0x239C, 0x4BD2, {0x8A, 0xA0, 0xEE, 0xBA, 0x8B, 0x0B, 0x13, 0x8E}},
-     {0x3F07F4BE, 0xB107, 0x441A, {0xAF, 0x0F, 0x39, 0xD8, 0x25, 0x29, 0x07, 0x2C}}},
+     {0x3F07F4BE, 0xB107, 0x441A, {0xAF, 0x0F, 0x39, 0xD8, 0x25, 0x29, 0x07, 0x2C}},
+     18},
     // Windows 10 (builds 10240..19045).
     {L"Windows 10",
      {0xF31574D6, 0xB682, 0x4CDC, {0xBD, 0x56, 0x18, 0x27, 0x86, 0x0A, 0xBE, 0xC6}},
-     {0xFF72FFDD, 0xBE7E, 0x43FC, {0x9C, 0x03, 0xAD, 0x81, 0x68, 0x1E, 0x88, 0xE4}}},
+     {0xFF72FFDD, 0xBE7E, 0x43FC, {0x9C, 0x03, 0xAD, 0x81, 0x68, 0x1E, 0x88, 0xE4}},
+     -1},
 };
 
 template <typename T>
@@ -277,6 +293,7 @@ static std::wstring g_moveFollowItemText;
 static std::wstring g_desktopNamePrefix;
 static std::wstring g_windowItemText;
 static std::wstring g_appItemText;
+static std::atomic<bool> g_animateDesktopSwitch{true};
 
 struct ThreadHooks {
     HANDLE thread;
@@ -336,6 +353,8 @@ static void LoadSettings() {
     Wh_FreeStringSetting(desktopPrefix);
     Wh_FreeStringSetting(windowText);
     Wh_FreeStringSetting(appText);
+
+    g_animateDesktopSwitch = Wh_GetIntSetting(L"animateDesktopSwitch") != 0;
 }
 
 static MenuLabels GetLabels() {
@@ -455,6 +474,7 @@ struct ShellClient {
     IVirtualDesktopManager_* desktopManager = nullptr;
     IVirtualDesktopManagerInternal_* desktopInternal = nullptr;
     IID desktopInternalDesktopIid = {};
+    int desktopInternalSwitchAnimIndex = -1;
     bool desktopInternalProbed = false;
 
     void Reset() {
@@ -545,6 +565,8 @@ struct ShellClient {
                 (void**)&desktopInternal);
             if (SUCCEEDED(hr) && desktopInternal) {
                 desktopInternalDesktopIid = version.desktopIid;
+                desktopInternalSwitchAnimIndex =
+                    version.switchWithAnimationIndex;
                 Wh_Log(L"IVirtualDesktopManagerInternal: %s", version.name);
                 return true;
             }
@@ -566,6 +588,27 @@ static bool IsRpcDisconnectError(HRESULT hr) {
            hr == HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE) ||
            hr == HRESULT_FROM_WIN32(RPC_S_CALL_FAILED) ||
            hr == HRESULT_FROM_WIN32(RPC_S_CALL_FAILED_DNE);
+}
+
+// Switches the current virtual desktop with the same slide animation as
+// Ctrl+Win+Arrow when available (Windows 11), falling back to an instant
+// switch.
+static HRESULT SwitchDesktopMaybeAnimated(ShellClient& client,
+                                          IVirtualDesktop_* desktop) {
+    if (g_animateDesktopSwitch && client.desktopInternalSwitchAnimIndex >= 0) {
+        using SwitchFn =
+            HRESULT(STDMETHODCALLTYPE*)(IUnknown*, IVirtualDesktop_*);
+        void** vtable = *reinterpret_cast<void***>(client.desktopInternal);
+        auto switchWithAnimation = reinterpret_cast<SwitchFn>(
+            vtable[3 + client.desktopInternalSwitchAnimIndex]);
+        HRESULT hr = switchWithAnimation(client.desktopInternal, desktop);
+        Wh_Log(L"SwitchDesktopWithAnimation: 0x%08X", (unsigned)hr);
+        if (SUCCEEDED(hr) || IsRpcDisconnectError(hr)) {
+            return hr;
+        }
+    }
+
+    return client.desktopInternal->SwitchDesktop(desktop);
 }
 
 // Switches the current virtual desktop to the given one via the internal
@@ -594,7 +637,7 @@ static HRESULT SwitchToDesktop(ShellClient& client, const GUID& desktopId) {
         GUID id = GUID_NULL;
         bool match = SUCCEEDED(desktop->GetID(&id)) && IsEqualGUID(id, desktopId);
         if (match) {
-            result = client.desktopInternal->SwitchDesktop(desktop);
+            result = SwitchDesktopMaybeAnimated(client, desktop);
         }
         desktop->Release();
         if (match) {
